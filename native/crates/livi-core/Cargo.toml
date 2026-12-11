@@ -14,7 +14,7 @@ url-video = ["livi-cp/url-video"]
 video-files = []
 sdr = ["dep:livi-dab", "dep:livi-fm", "dep:livi-raon", "dep:livi-rtlsdr"]
 mutter = ["dep:zbus"]
-net = ["dep:reqwest", "dep:skrifa", "livi-jellyfin/net"]
+net = ["dep:reqwest", "dep:skrifa", "dep:futures-util", "livi-jellyfin/net"]
 uart-module = []
 ab5301 = ["uart-module"]
 
@@ -38,6 +38,7 @@ livi-wifi.workspace = true
 axum = "0.8.9"
 base64.workspace = true
 flate2.workspace = true
+futures-util = { workspace = true, optional = true }
 jiff = { version = "1.1.0", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 libc.workspace = true
 serde = { workspace = true, features = ["derive"] }

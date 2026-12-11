@@ -17,6 +17,9 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "net")]
+mod relay;
+
 use livi_core_proto::state::{self, Entry, Folder, JELLYFIN_ROOT};
 use livi_output_proto::redact::redact;
 use serde::{Deserialize, Serialize};
@@ -284,6 +287,8 @@ pub struct Jelly {
     pub view: state::Jellyfin,
     #[cfg(feature = "net")]
     http: Option<reqwest::Client>,
+    #[cfg(feature = "net")]
+    relay: Option<relay::Relay>,
 }
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -305,6 +310,8 @@ impl Jelly {
             view: state::Jellyfin::default(),
             #[cfg(feature = "net")]
             http: None,
+            #[cfg(feature = "net")]
+            relay: None,
         };
         j.settle(None);
         j
@@ -532,7 +539,7 @@ impl Jelly {
             chosen: stream.chosen,
         });
         self.show_tracks();
-        Ok(stream.url.to_string())
+        Ok(net::local(self, stream.url.as_str()).await)
     }
 
     pub fn started(&mut self, at_ms: u32) {
@@ -625,6 +632,27 @@ mod net {
             .timeout(Duration::from_secs(20))
             .build()
             .map_err(|e| Error::network(&e))
+    }
+
+    /// Where GStreamer plays `remote` from: the relay, which speaks the
+    /// TLS the bundled GStreamer cannot, else `remote` itself.
+    pub async fn local(j: &mut Jelly, remote: &str) -> String {
+        let Ok(server) = Server::parse(&j.stored.server) else {
+            return remote.to_owned();
+        };
+        if j.relay.is_none() {
+            match super::relay::Relay::start(super::new_device_id()).await {
+                Ok(r) => j.relay = Some(r),
+                Err(e) => {
+                    eprintln!("[jellyfin] no relay, GStreamer fetches the server itself: {e}");
+                    return remote.to_owned();
+                }
+            }
+        }
+        j.relay
+            .as_ref()
+            .and_then(|r| r.local(&server, remote))
+            .unwrap_or_else(|| remote.to_owned())
     }
 
     fn client(j: &mut Jelly, server: &str) -> std::result::Result<Client, Error> {
@@ -720,6 +748,10 @@ mod net {
     use livi_jellyfin::{Auth, Device, Error, Item, Items, Stream};
 
     use super::{Jelly, Session};
+
+    pub async fn local(_: &mut Jelly, remote: &str) -> String {
+        remote.to_owned()
+    }
 
     fn off<T>() -> std::result::Result<T, Error> {
         Err(Error::Network("this build has no network support".into()))
