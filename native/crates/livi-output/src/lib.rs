@@ -98,6 +98,7 @@ pub trait UrlPlay: 'static {
     fn set_rate(&self, rate: f64);
     fn seek(&self, seconds: f64);
     fn set_muted(&self, muted: bool);
+    fn set_volume(&self, level: f64);
     fn status(&self) -> UrlStatus;
     fn take_tags(&self) -> Option<livi_output_proto::audio::FileTags>;
 }
@@ -481,6 +482,11 @@ impl<O: Outside> Host<O> {
             OP_PLAY_SEEK => {
                 if let (Some(p), Some(seconds)) = (self.url_players.get(&id), f64_le(rest)) {
                     p.seek(seconds);
+                }
+            }
+            OP_PLAY_VOLUME => {
+                if let (Some(p), Some(level)) = (self.url_players.get(&id), f64_le(rest)) {
+                    p.set_volume(level);
                 }
             }
             OP_PLAY_MUTE => {

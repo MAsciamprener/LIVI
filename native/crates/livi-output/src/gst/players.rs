@@ -41,6 +41,10 @@ impl UrlPlay for UrlPlayer {
         UrlPlayer::set_muted(self, muted)
     }
 
+    fn set_volume(&self, level: f64) {
+        UrlPlayer::set_volume(self, level)
+    }
+
     fn status(&self) -> crate::UrlStatus {
         UrlPlayer::status(self)
     }

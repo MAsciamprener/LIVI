@@ -118,6 +118,24 @@ impl Client {
             .await
     }
 
+    /// The JPEG bytes of a picture from [`Server::image`].
+    pub async fn image(
+        &self,
+        auth: &Auth,
+        item_id: &str,
+        tag: &str,
+        max_height: u32,
+    ) -> Result<Vec<u8>, Error> {
+        let header = auth.device.header(Some(&auth.token));
+        self.send(
+            Method::GET,
+            self.server.image(item_id, tag, max_height),
+            header,
+            None,
+        )
+        .await
+    }
+
     /// Revokes the token on the server. Call before forgetting it.
     pub async fn sign_out(&self, auth: &Auth) -> Result<(), Error> {
         let header = auth.device.header(Some(&auth.token));

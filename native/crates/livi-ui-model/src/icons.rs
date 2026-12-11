@@ -115,6 +115,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("sourceUsb", "Usb"),
     ("sourceLocal", "LibraryMusicOutlined"),
     ("sourceJellyfin", "TvOutlined"),
+    ("videoVolume", "VolumeUpOutlined"),
     ("jellyfinServer", "LinkOutlined"),
     ("jellyfinUser", "BadgeOutlined"),
     ("jellyfinPassword", "KeyOutlined"),

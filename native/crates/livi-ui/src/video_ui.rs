@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use livi_core_proto::state::{Jellyfin, TrackOption, VideoPlayback};
 use livi_ui_model::media::Pressed;
+use livi_ui_model::settings::schemas::audio::VIDEO_VOLUMES;
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::{AppWindow, MediaText, Page, PhoneState, TrackChoice};
@@ -17,6 +18,27 @@ thread_local! {
     /// The playing Jellyfin video's tracks, to turn a picked row into an index.
     static TRACKS: RefCell<(Vec<TrackOption>, Vec<TrackOption>)> =
         const { RefCell::new((Vec::new(), Vec::new())) };
+    /// The head unit's level, to step from.
+    static LEVEL: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// One press of the volume panel's minus or plus.
+const STEP: f64 = 0.05;
+
+/// The head unit's level one step down or up, on the step grid.
+fn stepped(level: f64, direction: i32) -> f64 {
+    let steps = (level.clamp(0.0, 1.0) / STEP).round() + f64::from(direction.signum());
+    (steps * STEP).clamp(0.0, 1.0)
+}
+
+/// The volume panel over the video: the head unit's level and the gains.
+pub fn volume(ui: &AppWindow, level: f64, gain: f64) {
+    LEVEL.set(level);
+    ui.set_video_volume_percent(livi_ui_model::overlay::percent(level) as i32);
+    ui.set_video_gains(rows(VIDEO_VOLUMES.iter().map(|(label, v)| TrackChoice {
+        label: (*label).into(),
+        on: (gain - v).abs() < 0.01,
+    })));
 }
 
 fn rows(list: impl IntoIterator<Item = TrackChoice>) -> ModelRc<TrackChoice> {
@@ -160,6 +182,26 @@ pub fn wire(ui: &AppWindow, client: &Client) {
         let c = client.clone();
         move |i| pick(&c, Pick::Subtitle(i.max(0) as usize))
     });
+    ui.on_video_volume_step({
+        let c = client.clone();
+        move |d| {
+            let level = stepped(LEVEL.get(), d);
+            LEVEL.set(level);
+            c.act(Action::SetConfig {
+                patch: serde_json::json!({ "huVolume": level }),
+            });
+        }
+    });
+    ui.on_video_gain_pick({
+        let c = client.clone();
+        move |i| {
+            if let Some((_, v)) = VIDEO_VOLUMES.get(i.max(0) as usize) {
+                c.act(Action::SetConfig {
+                    patch: serde_json::json!({ "videoVolume": v }),
+                });
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -172,6 +214,17 @@ mod tests {
             label: format!("t{index}"),
             on,
         }
+    }
+
+    #[test]
+    fn the_volume_steps_on_a_grid_and_stops_at_the_ends() {
+        assert!((stepped(0.95, 1) - 1.0).abs() < 1e-9);
+        assert!((stepped(1.0, 1) - 1.0).abs() < 1e-9);
+        assert!(
+            (stepped(0.47, -1) - 0.40).abs() < 1e-9,
+            "0.47 rounds to 0.45 first"
+        );
+        assert!((stepped(0.0, -1)).abs() < 1e-9);
     }
 
     #[test]

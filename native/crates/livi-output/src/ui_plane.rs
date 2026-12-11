@@ -187,6 +187,10 @@ impl UrlPlay for UiUrlPlayer {
         self.send(ui_planes::PLAY_MUTE, &[u8::from(muted)]);
     }
 
+    fn set_volume(&self, level: f64) {
+        self.send(ui_planes::PLAY_VOLUME, &level.to_le_bytes());
+    }
+
     fn status(&self) -> UrlStatus {
         *self.status.lock().unwrap_or_else(|e| e.into_inner())
     }

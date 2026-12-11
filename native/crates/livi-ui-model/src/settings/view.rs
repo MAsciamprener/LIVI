@@ -1091,6 +1091,29 @@ mod tests {
     }
 
     #[test]
+    fn video_volume_shows_its_percent_and_picks_a_gain() {
+        let s = Settings::new(schema());
+        let mut st = state();
+        st["config"]["videoVolume"] = json!(1.5);
+        let Some(Screen::List { rows, .. }) = s.screen(&audio(&s), &st, &Strings::default()) else {
+            panic!("audio is a list");
+        };
+        let row = rows.iter().find(|r| r.label == "Video Volume").unwrap();
+        assert_eq!(row.value, "150 %");
+        let mut stack = audio(&s);
+        let at = s
+            .node(&stack)
+            .unwrap()
+            .children()
+            .iter()
+            .position(|c| c.path == "videoVolume")
+            .unwrap();
+        stack.push(at);
+        let changes = s.pick(&stack, 5, &st, &Strings::default());
+        assert_eq!(changes, vec![Change::Config(json!({ "videoVolume": 2.5 }))]);
+    }
+
+    #[test]
     fn picking_writes_value_and_label() {
         let s = Settings::new(schema());
         let mut stack = audio(&s);

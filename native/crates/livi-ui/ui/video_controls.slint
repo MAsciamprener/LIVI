@@ -76,6 +76,70 @@ component TrackMenu inherits Rectangle {
     }
 }
 
+/// The volume over the video: the head unit's level, stepped, and the
+/// video's own gain to pick from.
+component VolumeMenu inherits Rectangle {
+    in property <string> title;
+    in property <int> percent;
+    in property <string> gain-title;
+    in property <[TrackChoice]> gains;
+    in property <length> row-height: 52px;
+    callback step(int);
+    callback picked(int);
+
+    background: #000000d9;
+    border-radius: 12px;
+    clip: true;
+
+    Text {
+        x: 20px;
+        y: 0;
+        height: root.row-height;
+        text: root.title;
+        color: #ffffffa6;
+        font-size: 16px;
+        vertical-alignment: center;
+    }
+    for d[i] in [-1, 1]: Rectangle {
+        x: i == 0 ? 8px : parent.width - 8px - self.width;
+        y: root.row-height;
+        width: root.row-height * 1.4;
+        height: root.row-height;
+        border-radius: 8px;
+        background: step-touch.pressed ? #ffffff26 : #ffffff12;
+        Image {
+            width: 28px;
+            height: 28px;
+            source: d < 0 ? @image-url("icons/VolumeDownRounded.svg") : @image-url("icons/VolumeUpRounded.svg");
+            colorize: #ffffff;
+        }
+        step-touch := TouchArea {
+            clicked => { root.step(d); }
+        }
+    }
+    Text {
+        y: root.row-height;
+        height: root.row-height;
+        width: parent.width;
+        text: root.percent + " %";
+        color: #ffffff;
+        font-size: 20px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TrackMenu {
+        y: root.row-height * 2;
+        height: parent.height - self.y;
+        background: transparent;
+        border-radius: 0;
+        title: root.gain-title;
+        choices: root.gains;
+        row-height: root.row-height;
+        picked(i) => { root.picked(i); }
+    }
+}
+
 export component VideoControls inherits Rectangle {
     in property <bool> playing;
     in property <float> elapsed-ms;
@@ -88,14 +152,28 @@ export component VideoControls inherits Rectangle {
     in property <[TrackChoice]> subtitle-tracks;
     in property <string> audio-title: "Audio";
     in property <string> subtitles-title: "Subtitles";
+    /// The volume button shows for a video LIVI plays itself, not a mirror.
+    in property <bool> has-volume;
+    in property <int> volume-percent;
+    in property <[TrackChoice]> gains;
+    in property <string> volume-title: "Volume";
+    in property <string> gain-title: "Video Volume";
     callback play-pause();
     callback seek(float);
     callback close();
     callback pick-audio(int);
     callback pick-subtitle(int);
+    callback volume-step(int);
+    callback pick-gain(int);
 
-    /// 0: no picker open, 1: audio, 2: subtitles.
+    /// 0: no picker open, 1: audio, 2: subtitles, 3: volume.
     property <int> menu;
+    /// The buttons at the top right, counted from the right edge.
+    property <int> subs-at: root.subtitle-tracks.length > 1 ? 1 : 0;
+    property <int> audio-at: root.subs-at + (root.audio-tracks.length > 1 ? 1 : 0);
+    function from-right(n: int) -> length {
+        return root.width - root.margin - root.small - n * (root.small + root.margin / 2);
+    }
 
     property <length> unit: min(root.width, root.height);
     property <length> margin: round(root.unit * 0.05 / 1px) * 1px;
@@ -172,9 +250,21 @@ export component VideoControls inherits Rectangle {
             }
         }
 
+        if root.has-volume: RoundButton {
+            x: root.from-right(root.audio-at);
+            y: root.margin;
+            enabled: root.shown;
+            size: root.small;
+            icon-size: round(root.small * 0.46 / 1px) * 1px;
+            icon: @image-url("icons/VolumeUpOutlined.svg");
+            clicked => {
+                root.wake();
+                root.menu = root.menu == 3 ? 0 : 3;
+            }
+        }
+
         if root.audio-tracks.length > 1: RoundButton {
-            x: parent.width - root.margin - self.width
-                - (root.subtitle-tracks.length > 1 ? root.small + root.margin / 2 : 0);
+            x: root.from-right(root.subs-at);
             y: root.margin;
             enabled: root.shown;
             size: root.small;
@@ -216,7 +306,26 @@ export component VideoControls inherits Rectangle {
         }
     }
 
-    if root.shown && root.menu != 0: TrackMenu {
+    if root.shown && root.menu == 3: VolumeMenu {
+        width: min(460px, max(280px, root.width * 0.45));
+        x: root.width - root.margin - self.width;
+        y: root.margin * 1.5 + root.small;
+        height: min(root.height - self.y - root.margin, (root.gains.length + 3) * self.row-height);
+        title: root.volume-title;
+        percent: root.volume-percent;
+        gain-title: root.gain-title;
+        gains: root.gains;
+        step(d) => {
+            root.wake();
+            root.volume-step(d);
+        }
+        picked(i) => {
+            root.wake();
+            root.pick-gain(i);
+        }
+    }
+
+    if root.shown && (root.menu == 1 || root.menu == 2): TrackMenu {
         property <[TrackChoice]> list: root.menu == 1 ? root.audio-tracks : root.subtitle-tracks;
         width: min(460px, max(280px, root.width * 0.45));
         x: root.width - root.margin - self.width;

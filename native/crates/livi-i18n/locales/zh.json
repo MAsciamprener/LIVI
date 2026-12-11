@@ -156,6 +156,7 @@
     "navigation": "导航",
     "phoneCalls": "电话",
     "systemSounds": "系统提示音",
+    "videoVolume": "视频音量",
     "samplingFrequency": "采样频率",
     "disableAudio": "禁用音频",
     "audioOutputDevice": "音频输出",
@@ -435,7 +436,9 @@
     "noFiles": "这里没有音乐",
     "audioTracks": "音轨",
     "subtitles": "字幕",
-    "subtitlesOff": "关闭"
+    "subtitlesOff": "关闭",
+    "loading": "正在加载…",
+    "volume": "音量"
   },
   "camera": {
     "noCamera": "未找到摄像头"

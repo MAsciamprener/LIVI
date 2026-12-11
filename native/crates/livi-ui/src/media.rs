@@ -12,6 +12,8 @@ use slint::{Rgba8Pixel, SharedPixelBuffer};
 pub(crate) const EMPTY: &str = "—";
 
 pub type Pixels = SharedPixelBuffer<Rgba8Pixel>;
+/// Folder pictures by entry path.
+pub type Art = std::collections::HashMap<String, Pixels>;
 
 pub struct MediaView {
     pub title: String,

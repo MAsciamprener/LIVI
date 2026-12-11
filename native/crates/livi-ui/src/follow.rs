@@ -21,7 +21,8 @@ pub enum Update {
     Line(Line),
     Cd(Cd),
     Files(Box<Files>),
-    Jellyfin(Box<Jellyfin>),
+    /// The Jellyfin view, and its folder pictures decoded off the UI thread.
+    Jellyfin(Box<Jellyfin>, crate::media::Art),
     Sources(Vec<Source>),
     Dash(Box<DashView>),
     DashOn(livi_core_proto::state::Screen, Box<DashView>),
@@ -38,6 +39,8 @@ pub enum Update {
     Open(String),
     Key(String),
     Volume(livi_ui_model::overlay::Level),
+    /// The head unit's level and the video's own gain, for the video's volume panel.
+    VideoVolume(f64, f64),
     PhoneName(String),
     Camera(bool),
     MainMask(Option<Mask>),
@@ -63,6 +66,8 @@ pub struct Follow {
     cd: Option<Cd>,
     files: Option<Files>,
     jellyfin: Option<Jellyfin>,
+    /// Decoded folder pictures by entry path, with the base64 they came from.
+    art: std::collections::HashMap<String, (String, Option<crate::media::Pixels>)>,
     sources: Option<Vec<Source>>,
     look: Option<Look>,
     kiosk: Option<bool>,
@@ -73,6 +78,7 @@ pub struct Follow {
     others: Vec<(livi_core_proto::state::Screen, DashReader)>,
     secondary: Option<Vec<livi_ui_model::dashboard::screens::Secondary>>,
     volume: overlay::Volume,
+    video_volume: Option<(f64, f64)>,
     phones: overlay::Phone,
     started: bool,
     main_mask: Option<Option<Mask>>,
@@ -96,9 +102,31 @@ impl Follow {
                 Update::Media(m) => m.decode(),
                 Update::Radio(r) => self.media.decode_radios(r),
                 Update::Dash(d) | Update::DashOn(_, d) => d.decode(),
+                Update::Jellyfin(j, art) => *art = self.decode_art(&j.art),
                 _ => {}
             }
         }
+    }
+
+    /// Decodes the pictures not seen before and forgets those gone.
+    fn decode_art(
+        &mut self,
+        raw: &std::collections::BTreeMap<String, String>,
+    ) -> crate::media::Art {
+        self.art.retain(|path, (b64, _)| raw.get(path) == Some(b64));
+        let mut out = crate::media::Art::new();
+        for (path, b64) in raw {
+            let px = self
+                .art
+                .entry(path.clone())
+                .or_insert_with(|| (b64.clone(), crate::media::decode(b64)))
+                .1
+                .clone();
+            if let Some(px) = px {
+                out.insert(path.clone(), px);
+            }
+        }
+        out
     }
 
     pub fn changed(&mut self, keys: Option<&BTreeSet<String>>, state: &State) -> Vec<Update> {
@@ -127,7 +155,10 @@ impl Follow {
         }
         if hit("jellyfin") && self.jellyfin.as_ref() != Some(&state.jellyfin) {
             self.jellyfin = Some(state.jellyfin.clone());
-            out.push(Update::Jellyfin(Box::new(state.jellyfin.clone())));
+            out.push(Update::Jellyfin(
+                Box::new(state.jellyfin.clone()),
+                crate::media::Art::new(),
+            ));
         }
         if hit("library") || hit("config") || hit("dab") || hit("line") || hit("jellyfin") {
             let now = sources(state);
@@ -286,6 +317,13 @@ impl Follow {
             && let Some(level) = self.volume.update(state)
         {
             out.push(Update::Volume(level));
+        }
+        if hit("config") {
+            let now = (state.config.hu_volume, state.config.video_volume);
+            if self.video_volume != Some(now) {
+                self.video_volume = Some(now);
+                out.push(Update::VideoVolume(now.0, now.1));
+            }
         }
         if (hit("config") || hit("devices"))
             && let Some(name) = self.phones.update(state)

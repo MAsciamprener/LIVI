@@ -15,6 +15,34 @@ fn volume(key: &'static str, text: &'static str, icon: &'static str, path: &'sta
         .page(Label::new(key, text))
 }
 
+/// The video player's own gains to pick from, also offered over the video.
+pub const VIDEO_VOLUMES: [(&str, f64); 7] = [
+    ("50 %", 0.5),
+    ("75 %", 0.75),
+    ("100 %", 1.0),
+    ("150 %", 1.5),
+    ("200 %", 2.0),
+    ("250 %", 2.5),
+    ("300 %", 3.0),
+];
+
+/// The video player's own gain, over the Head Unit volume: above 100 % for
+/// a quiet video, such as a 5.1 film downmixed to stereo.
+fn video_volume() -> Node {
+    let label = Label::new("settings.videoVolume", "Video Volume");
+    Node::select(
+        label,
+        "videoVolume",
+        VIDEO_VOLUMES
+            .into_iter()
+            .map(|(t, v)| number_choice(t, v))
+            .collect(),
+    )
+    .icon("videoVolume")
+    .display_value()
+    .page(label)
+}
+
 fn text(key: &'static str, label: &'static str, value: &'static str) -> Choice {
     choice(Label::new(key, label), OptionValue::Text(value))
 }
@@ -280,6 +308,7 @@ pub fn schema() -> Node {
                 "systemSounds",
                 "systemSoundsVolume",
             ),
+            video_volume(),
             Node::select(
                 Label::new("settings.audioOutputDevice", "Audio Output"),
                 "audioOutputDevice",

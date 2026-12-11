@@ -18,7 +18,7 @@ use livi_output_proto::{PLANE_VIDEO, UrlStatus};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::hub::Hub;
-use crate::jellyfin::{Jelly, Video};
+use crate::jellyfin::{ArtBatch, Jelly, Video};
 use crate::media::{self, Command, Commands, Kind, Router};
 use crate::queue::Queue;
 use crate::radio::audio::{Audio, Format};
@@ -207,6 +207,7 @@ fn folder(path: &str, s: &State) -> Option<Folder> {
         name: crate::library::name(&dir),
         parent,
         entries: list(&dir),
+        error: None,
     })
 }
 
@@ -251,6 +252,23 @@ struct Player {
     folder: Option<Folder>,
     resume: Option<NowPlaying>,
     wants: bool,
+    /// The gain last sent to the video player, so a config change that
+    /// leaves it alone sends nothing.
+    gain: Option<f64>,
+    /// Fetches the shown Jellyfin folder's pictures; aborted when it goes.
+    art: Option<tokio::task::JoinHandle<()>>,
+    art_to: mpsc::UnboundedSender<ArtBatch>,
+}
+
+/// The video player's gain: the Video Volume setting, ducked like music.
+fn video_gain(s: &State, duck: f64) -> f64 {
+    let set = s.config.video_volume;
+    let set = if set.is_finite() {
+        set.clamp(0.0, 3.0)
+    } else {
+        1.0
+    };
+    set * duck.clamp(0.0, 1.0)
 }
 
 impl Player {
@@ -317,27 +335,88 @@ impl Player {
         if is_jellyfin(path) {
             return self.open_jellyfin(path).await;
         }
+        self.stop_art();
         self.folder = folder(path, s);
         self.show();
+    }
+
+    fn stop_art(&mut self) {
+        if let Some(task) = self.art.take() {
+            task.abort();
+        }
+        self.jelly.art_clear();
+    }
+
+    /// Shows the pictures of the Jellyfin folder just read: those fetched
+    /// before at once, the others as they arrive.
+    fn start_art(&mut self, folder: &str) {
+        self.stop_art();
+        let missing = self.jelly.art_for_folder();
+        self.art = self
+            .jelly
+            .fetch_art(missing, folder.to_owned(), self.art_to.clone());
+    }
+
+    fn art_arrived(&mut self, batch: ArtBatch) {
+        let shown = self.folder.as_ref().is_some_and(|f| f.path == batch.folder);
+        for (ask, b64) in batch.art {
+            self.jelly.art_fetched(ask, b64, shown);
+        }
+        if shown {
+            self.show();
+        }
     }
 
     async fn open_jellyfin(&mut self, path: &str) {
         self.jelly.busy();
         self.show();
         self.folder = Some(match self.jelly.folder(path).await {
-            Ok(f) => f,
+            Ok(f) => {
+                self.start_art(&f.path);
+                f
+            }
             Err(e) => {
+                self.stop_art();
                 eprintln!("[files] jellyfin: {path}: {e}");
+                let name = self
+                    .folder
+                    .as_ref()
+                    .and_then(|f| f.entries.iter().find(|x| x.path == path))
+                    .map_or_else(|| "Jellyfin".into(), |x| x.name.clone());
                 Folder {
                     path: path.to_owned(),
-                    name: "Jellyfin".into(),
-                    parent: (path != JELLYFIN_ROOT).then(|| JELLYFIN_ROOT.into()),
+                    name,
+                    parent: crate::jellyfin::parent_path(path),
                     entries: Vec::new(),
+                    error: Some(e),
                 }
             }
         });
         self.jelly.view.busy = false;
         self.show();
+    }
+
+    /// Shows why a Jellyfin video did not start, over the folder it was
+    /// picked from; the entries stay, so another can be picked.
+    fn jellyfin_failed(&mut self, error: String) {
+        match self.folder.as_mut() {
+            Some(f) if is_jellyfin(&f.path) => f.error = Some(error),
+            _ => {
+                self.folder = Some(Folder {
+                    path: JELLYFIN_ROOT.into(),
+                    name: "Jellyfin".into(),
+                    parent: None,
+                    entries: Vec::new(),
+                    error: Some(error),
+                });
+            }
+        }
+    }
+
+    fn jellyfin_fine(&mut self) {
+        if let Some(f) = self.folder.as_mut().filter(|f| is_jellyfin(&f.path)) {
+            f.error = None;
+        }
     }
 
     async fn play_jellyfin(&mut self, path: &str, s: &State) {
@@ -349,6 +428,7 @@ impl Player {
             Ok(q) => q,
             Err(e) => {
                 eprintln!("[files] jellyfin: {path}: {e}");
+                self.jellyfin_failed(e);
                 return self.show();
             }
         };
@@ -389,6 +469,7 @@ impl Player {
         }
         if self.folder.as_ref().is_some_and(|f| is_jellyfin(&f.path)) {
             self.folder = None;
+            self.stop_art();
         }
         self.jelly.busy();
         self.show();
@@ -522,6 +603,7 @@ impl Player {
         self.jelly.view.busy = false;
         match url {
             Ok(url) => {
+                self.jellyfin_fine();
                 self.watch(&url, s);
                 if self.video.is_some() {
                     self.jelly.started(self.pos_ms);
@@ -529,6 +611,7 @@ impl Player {
             }
             Err(e) => {
                 eprintln!("[files] jellyfin: cannot play {}: {e}", v.path);
+                self.jellyfin_failed(e);
                 self.stop();
             }
         }
@@ -543,10 +626,24 @@ impl Player {
         if self.video.is_none() {
             return;
         }
+        self.gain = None;
+        self.follow_gain(s);
         if from > 0 {
             self.plane.seek(f64::from(from) / 1000.0);
         }
         self.started();
+    }
+
+    /// Sends the video gain when a video of ours plays and it changed.
+    fn follow_gain(&mut self, s: &State) {
+        if !self.owns_plane() {
+            return;
+        }
+        let gain = video_gain(s, self.audio.ducked());
+        if self.gain.is_none_or(|g| (g - gain).abs() > 1e-3) {
+            self.gain = Some(gain);
+            self.plane.set_volume(gain);
+        }
     }
 
     fn started(&mut self) {
@@ -741,6 +838,7 @@ pub async fn run(
 ) {
     let mut state = hub.watch();
     let mut events = gst.subscribe();
+    let (art_to, mut art_in) = mpsc::unbounded_channel();
     let mut p = Player {
         hub,
         router,
@@ -763,6 +861,9 @@ pub async fn run(
         folder: None,
         resume: resume.filter(|r| r.player == Some(state::Player::Files)),
         wants: false,
+        gain: None,
+        art: None,
+        art_to,
     };
     let mut volumes = Vec::new();
     {
@@ -779,6 +880,7 @@ pub async fn run(
     loop {
         let playing = p.playing;
         tokio::select! {
+            Some(batch) = art_in.recv() => p.art_arrived(batch),
             ask = media::next(&mut asks, &mut cmds, |c| Some(from_command(c, playing))) => {
                 let Some(ask) = ask else { return };
                 let s = state.borrow().clone();
@@ -801,7 +903,10 @@ pub async fn run(
                         p.queue.cycle_repeat();
                         p.show();
                     }
-                    FilesAsk::Duck { level, ramp_ms } => p.audio.duck(&p.gst, level, ramp_ms),
+                    FilesAsk::Duck { level, ramp_ms } => {
+                        p.audio.duck(&p.gst, level, ramp_ms);
+                        p.follow_gain(&s);
+                    }
                     FilesAsk::JellyfinSignIn(password) => p.sign_in(password, &s).await,
                     FilesAsk::JellyfinSignOut => p.sign_out().await,
                     FilesAsk::JellyfinTracks { audio, subtitle } => {
@@ -851,6 +956,7 @@ pub async fn run(
                 p.follow_volumes(&s);
                 p.jelly.named(&s.config.car_name);
                 p.audio.follow(&p.gst, &s);
+                p.follow_gain(&s);
             }
         }
     }
@@ -859,6 +965,21 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_video_gain_is_the_setting_ducked_and_kept_in_range() {
+        let mut s = State::default();
+        s.config.video_volume = 2.0;
+        assert!((video_gain(&s, 1.0) - 2.0).abs() < 1e-9);
+        assert!(
+            (video_gain(&s, 0.25) - 0.5).abs() < 1e-9,
+            "a prompt ducks the video"
+        );
+        s.config.video_volume = 9.0;
+        assert!((video_gain(&s, 1.0) - 3.0).abs() < 1e-9);
+        s.config.video_volume = f64::NAN;
+        assert!((video_gain(&s, 1.0) - 1.0).abs() < 1e-9);
+    }
 
     fn tree(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("livi-local-{tag}-{}", std::process::id()));

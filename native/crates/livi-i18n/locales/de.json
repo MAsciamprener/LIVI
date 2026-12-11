@@ -156,6 +156,7 @@
     "navigation": "Navigation",
     "phoneCalls": "Anrufe",
     "systemSounds": "Systemklänge",
+    "videoVolume": "Videolautstärke",
     "samplingFrequency": "Abtastfrequenz",
     "disableAudio": "Audio deaktivieren",
     "audioOutputDevice": "Audio-Ausgabe",
@@ -435,7 +436,9 @@
     "noFiles": "Keine Musik hier",
     "audioTracks": "Audio",
     "subtitles": "Untertitel",
-    "subtitlesOff": "Aus"
+    "subtitlesOff": "Aus",
+    "loading": "Wird geladen…",
+    "volume": "Lautstärke"
   },
   "camera": {
     "noCamera": "Keine Kamera gefunden"

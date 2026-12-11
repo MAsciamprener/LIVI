@@ -222,6 +222,11 @@ pub struct Jellyfin {
     /// The playing video's tracks, for the pickers; empty when none plays.
     pub audio: Vec<TrackOption>,
     pub subtitles: Vec<TrackOption>,
+    /// Cover art of the shown folder's entries, by entry path: a small
+    /// JPEG in base64. Kept here rather than in the entries, so the
+    /// position ticks of `files` do not carry it.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub art: std::collections::BTreeMap<String, String>,
 }
 
 /// One audio or subtitle track of the playing video, by the server's index.
@@ -248,6 +253,10 @@ pub struct Folder {
     pub name: String,
     pub parent: Option<String>,
     pub entries: Vec<Entry>,
+    /// Why the folder could not be read, said for the driver; the list
+    /// shows it in place of its entries and opens the folder again on a tap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

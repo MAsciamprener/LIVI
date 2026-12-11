@@ -23,6 +23,8 @@ export struct FileEntry {
     folder: bool,
     video: bool,
     playing: bool,
+    has-art: bool,
+    art: image,
 }
 
 /// The radio page, filled with the band in `view`.
@@ -75,7 +77,16 @@ export global DabState {
     in property <bool> files-browsing;
     in property <bool> folder-up;
     in property <[FileEntry]> entries;
+    /// Some entry has cover art, so every row leaves room for it.
+    in property <bool> files-art;
+    /// Why the folder could not be read or a video did not start.
+    in property <string> files-error;
+    /// A Jellyfin answer is awaited.
+    in property <bool> files-busy;
+    in property <string> files-loading: "Loading…";
     callback files-open(int);
+    /// Opens the shown folder again, after an error.
+    callback files-retry();
     callback files-up();
     callback files-browse();
     callback track-shuffle-toggle();

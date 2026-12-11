@@ -12,6 +12,8 @@ import { RowFrame, Chevron } from "settings/row.slint";
 export component FileBrowser inherits Rectangle {
     in property <int> focus-base;
     property <int> up: DabState.folder-up ? 1 : 0;
+    /// Cover art is portrait, so its slot is two thirds of the row high.
+    property <length> art-slot: DabState.files-art ? round((Metrics.row-h - 8px) * 2 / 3 / 1px) * 1px : Metrics.row-icon;
     background: Theme.background;
     VerticalLayout {
         padding-left: Metrics.pad-x;
@@ -25,12 +27,62 @@ export component FileBrowser inherits Rectangle {
                 width: parent.width;
                 Rectangle { height: Metrics.header-h; }
                 Rectangle { height: Metrics.header-mb; }
+                if DabState.files-busy: HorizontalLayout {
+                    padding-left: 0.5rem + Metrics.row-pad;
+                    padding-bottom: Metrics.header-mb;
+                    Text {
+                        text: DabState.files-loading;
+                        color: Theme.text.with-alpha(0.6);
+                        font-size: Metrics.row-font + 1px;
+                    }
+                }
+                if DabState.files-error != "" && !DabState.files-busy: VerticalLayout {
+                    padding-left: 0.5rem;
+                    padding-right: 0.5rem;
+                    padding-bottom: Metrics.header-mb;
+                    Rectangle {
+                        background: retry.pressed ? Theme.lit-pressed : Theme.paper;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: #f4433680;
+                        HorizontalLayout {
+                            padding: Metrics.row-pad;
+                            spacing: Metrics.row-gap * 2;
+                            Image {
+                                width: Metrics.row-icon;
+                                height: Metrics.row-icon;
+                                y: (parent.height - self.height) / 2;
+                                source: @image-url("icons/WarningAmberOutlined.svg");
+                                colorize: #f44336;
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: DabState.files-error;
+                                color: Theme.text.with-alpha(0.92);
+                                font-size: Metrics.row-font + 1px;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+                            Image {
+                                width: Metrics.row-icon;
+                                height: Metrics.row-icon;
+                                y: (parent.height - self.height) / 2;
+                                source: @image-url("icons/AutorenewOutlined.svg");
+                                colorize: Theme.icon-dim;
+                            }
+                        }
+                        retry := TouchArea {
+                            clicked => { DabState.files-retry(); }
+                        }
+                    }
+                }
                 VerticalLayout {
                     padding-left: 0.5rem;
                     padding-right: 0.5rem;
                     if DabState.folder-up: RowFrame {
                         icon: @image-url("icons/ArrowUpwardOutlined.svg");
                         has-icon: true;
+                        slot: root.art-slot;
                         label: "..";
                         first: true;
                         last: DabState.entries.length == 0;
@@ -41,6 +93,9 @@ export component FileBrowser inherits Rectangle {
                     for e[i] in DabState.entries: row := RowFrame {
                         icon: e.folder ? @image-url("icons/FolderOutlined.svg") : e.video ? @image-url("icons/TvOutlined.svg") : @image-url("icons/MusicNoteOutlined.svg");
                         has-icon: true;
+                        has-art: e.has-art;
+                        art: e.art;
+                        slot: root.art-slot;
                         label: e.name;
                         first: i == 0 && !DabState.folder-up;
                         last: i == DabState.entries.length - 1;
@@ -50,7 +105,7 @@ export component FileBrowser inherits Rectangle {
                         clicked => { DabState.files-open(i); }
                         if e.folder: Chevron { active: row.active; }
                     }
-                    if DabState.entries.length == 0 && !DabState.folder-up: RowFrame {
+                    if DabState.entries.length == 0 && !DabState.folder-up && !DabState.files-busy && DabState.files-error == "": RowFrame {
                         label: MediaText.no-files;
                         first: true;
                         last: true;

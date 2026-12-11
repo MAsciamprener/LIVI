@@ -57,6 +57,7 @@ struct UrlLog {
     rates: Vec<f64>,
     seeks: Vec<f64>,
     muted: Option<bool>,
+    volumes: Vec<f64>,
     dropped: bool,
 }
 
@@ -85,6 +86,10 @@ impl UrlPlay for FakeUrlPlayer {
 
     fn set_muted(&self, muted: bool) {
         self.0.borrow_mut().muted = Some(muted);
+    }
+
+    fn set_volume(&self, level: f64) {
+        self.0.borrow_mut().volumes.push(level);
     }
 }
 
@@ -1003,6 +1008,7 @@ fn rate_seek_and_mute_reach_the_player() {
     f.send(OP_PLAY_RATE, VIDEO_PLANE, &0.0f64.to_le_bytes());
     f.send(OP_PLAY_SEEK, VIDEO_PLANE, &12.5f64.to_le_bytes());
     f.send(OP_PLAY_MUTE, VIDEO_PLANE, &[1]);
+    f.send(OP_PLAY_VOLUME, VIDEO_PLANE, &1.5f64.to_le_bytes());
 
     let log = url_log(&f, 0);
     let log = log.borrow();
@@ -1011,6 +1017,7 @@ fn rate_seek_and_mute_reach_the_player() {
         (&[0.0][..], &[12.5][..])
     );
     assert_eq!(log.muted, Some(true));
+    assert_eq!(log.volumes, [1.5]);
 }
 
 #[test]
@@ -1027,10 +1034,12 @@ fn control_messages_short_of_their_value_or_their_player_are_ignored() {
     f.send(OP_PLAY_SEEK, VIDEO_PLANE, &[]);
     f.send(OP_PLAY_MUTE, VIDEO_PLANE, &[]);
     f.send(OP_PLAY_MUTE, MAIN_PLANE, &[1]);
+    f.send(OP_PLAY_VOLUME, VIDEO_PLANE, &[0; 3]);
+    f.send(OP_PLAY_VOLUME, MAIN_PLANE, &2.0f64.to_le_bytes());
 
     let log = url_log(&f, 0);
     let log = log.borrow();
-    assert!(log.rates.is_empty() && log.seeks.is_empty());
+    assert!(log.rates.is_empty() && log.seeks.is_empty() && log.volumes.is_empty());
     assert_eq!(log.muted, None);
 }
 

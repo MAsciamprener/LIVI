@@ -85,6 +85,10 @@ export component RowFrame inherits Rectangle {
     out property <bool> active: touch.pressed || touch.has-hover || root.focused;
     out property <bool> lit: root.active && (root.clickable || root.focused);
     in property <bool> on-paper;
+    /// A picture in place of the icon, such as cover art, in a wider slot.
+    in property <bool> has-art;
+    in property <image> art;
+    in property <length> slot: Metrics.row-icon;
     callback clicked();
 
     height: Metrics.row-h;
@@ -123,9 +127,21 @@ export component RowFrame inherits Rectangle {
         padding-right: Metrics.row-pad;
         spacing: Metrics.row-gap;
         Rectangle {
-            width: Metrics.row-icon;
+            width: root.slot;
             opacity: root.dimmed ? 0.45 : 1;
-            if root.has-icon: Image {
+            if root.has-art: Rectangle {
+                width: root.slot;
+                height: root.height - 8px;
+                border-radius: 4px;
+                clip: true;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.art;
+                    image-fit: cover;
+                }
+            }
+            if root.has-icon && !root.has-art: Image {
                 width: Metrics.row-icon;
                 height: Metrics.row-icon;
                 source: root.icon;
@@ -157,9 +173,9 @@ export component RowFrame inherits Rectangle {
     }
 
     if !root.last: Rectangle {
-        x: Metrics.row-inset;
+        x: Metrics.row-inset + root.slot - Metrics.row-icon;
         y: parent.height - 1px;
-        width: parent.width - Metrics.row-inset;
+        width: parent.width - Metrics.row-inset - root.slot + Metrics.row-icon;
         height: 1px;
         background: Theme.hairline;
     }

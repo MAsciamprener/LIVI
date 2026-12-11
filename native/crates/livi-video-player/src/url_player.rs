@@ -14,6 +14,8 @@ use crate::Say;
 const PICKED_RANK: i32 = 1024;
 const STILL: &str = "videoconvert ! videoscale ! video/x-raw,width=480,pixel-aspect-ratio=1/1 ! jpegenc ! appsink name=still sync=false max-buffers=1";
 const STILL_WAIT: gst::ClockTime = gst::ClockTime::from_seconds(3);
+/// The loudest gain the player takes; a slider cannot ask for more.
+pub const MAX_VOLUME: f64 = 4.0;
 
 pub struct UrlPlayer {
     playbin: gst::Element,
@@ -176,6 +178,19 @@ impl UrlPlayer {
     pub fn set_muted(&self, muted: bool) {
         (self.say)(&format!("[gst_video] the phone sets muted {muted}"));
         self.playbin.set_property("mute", muted);
+    }
+
+    /// The player's own gain on top of the system volume: 1.0 plays the
+    /// stream as it is, more than 1.0 lifts a quiet one (a 5.1 film
+    /// downmixed to stereo loses much of its level).
+    pub fn set_volume(&self, level: f64) {
+        let level = if level.is_finite() {
+            level.clamp(0.0, MAX_VOLUME)
+        } else {
+            1.0
+        };
+        (self.say)(&format!("[gst_video] volume {:.0} %", level * 100.0));
+        self.playbin.set_property("volume", level);
     }
 
     pub fn take_tags(&self) -> Option<FileTags> {

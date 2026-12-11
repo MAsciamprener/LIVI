@@ -79,6 +79,11 @@ impl Audio {
         }
     }
 
+    /// The ducking level now: 1.0 when nothing speaks over the music.
+    pub fn ducked(&self) -> f64 {
+        self.duck
+    }
+
     pub fn duck(&mut self, gst: &Output, level: f64, ramp_ms: u32) {
         self.duck = level.clamp(0.0, 1.0);
         if let Some(id) = self.stream {

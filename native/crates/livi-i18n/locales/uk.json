@@ -156,6 +156,7 @@
     "navigation": "Навігація",
     "phoneCalls": "Телефонні дзвінки",
     "systemSounds": "Системні звуки",
+    "videoVolume": "Гучність відео",
     "samplingFrequency": "Частота дискретизації",
     "disableAudio": "Вимкнути аудіо",
     "audioOutputDevice": "Аудіовихід",
@@ -435,7 +436,9 @@
     "noFiles": "Тут немає музики",
     "audioTracks": "Аудіо",
     "subtitles": "Субтитри",
-    "subtitlesOff": "Вимкнено"
+    "subtitlesOff": "Вимкнено",
+    "loading": "Завантаження…",
+    "volume": "Гучність"
   },
   "camera": {
     "noCamera": "Камеру не знайдено"

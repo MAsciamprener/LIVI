@@ -692,6 +692,11 @@ impl Output {
         self.send(frame(OP_PLAY_MUTE, plane, &[u8::from(muted)]));
     }
 
+    /// The URL player's own gain; 1.0 is the stream as it is.
+    pub fn set_play_volume(&self, plane: u32, level: f64) {
+        self.send(frame(OP_PLAY_VOLUME, plane, &level.to_le_bytes()));
+    }
+
     pub fn stop(&self, plane: u32) {
         self.set_sounding(plane, false);
         self.send(frame(OP_STOP, plane, &[]));

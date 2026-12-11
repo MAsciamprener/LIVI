@@ -89,6 +89,15 @@ fn parent_of(trail: &[String]) -> String {
     folder_path(&trail[..trail.len().saturating_sub(1)])
 }
 
+/// Where ".." goes from the folder at `path`: none from the top.
+pub fn parent_path(path: &str) -> Option<String> {
+    match spot(path)? {
+        Spot::Top => None,
+        Spot::Folder(trail) => Some(parent_of(&trail)),
+        Spot::Item { trail, .. } => Some(folder_path(&trail)),
+    }
+}
+
 /// One video in the play queue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Video {
@@ -123,11 +132,63 @@ fn resume_label(item: &livi_jellyfin::Item) -> String {
     }
 }
 
+/// A picture an entry of the shown folder wants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtAsk {
+    /// The entry's path, which the picture is shown by.
+    pub path: String,
+    pub item: String,
+    pub tag: String,
+}
+
+impl ArtAsk {
+    /// The same picture has the same item and tag, whatever entry shows it.
+    fn key(&self) -> String {
+        format!("{}/{}", self.item, self.tag)
+    }
+}
+
+/// The most entries of one folder that get a picture.
+const ART_MOST: usize = 200;
+/// Pictures kept for going back to a folder; past it the oldest go.
+const ART_KEEP: usize = 600;
+/// How tall a list picture is asked for: twice a row on the biggest screen.
+#[cfg_attr(not(feature = "net"), allow(dead_code))]
+pub const ART_HEIGHT: u32 = 96;
+
+fn art_asks(paths: &[Entry], items: &[&livi_jellyfin::Item]) -> Vec<ArtAsk> {
+    paths
+        .iter()
+        .zip(items)
+        .take(ART_MOST)
+        .filter_map(|(e, i)| {
+            let (item, tag) = i.picture()?;
+            Some(ArtAsk {
+                path: e.path.clone(),
+                item: item.to_owned(),
+                tag: tag.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// What a folder lists: folders and videos.
+fn listed(i: &livi_jellyfin::Item) -> bool {
+    i.is_folder || i.playable()
+}
+
+/// The libraries the top lists: none of the kinds the Pi does not play.
+fn video_library(v: &livi_jellyfin::Item) -> bool {
+    v.collection_type
+        .as_deref()
+        .is_none_or(|c| !NOT_VIDEO.contains(&c))
+}
+
 fn entries(trail: &[String], items: &[livi_jellyfin::Item]) -> Vec<Entry> {
     let resume = trail.last().is_some_and(|l| l == RESUME);
     items
         .iter()
-        .filter(|i| i.is_folder || i.playable())
+        .filter(|i| listed(i))
         .map(|i| {
             let mut down = trail.to_vec();
             down.push(i.id.clone());
@@ -152,26 +213,57 @@ fn top(views: &[livi_jellyfin::Item]) -> Folder {
         folder: true,
         video: false,
     }];
-    entries.extend(
-        views
-            .iter()
-            .filter(|v| {
-                v.collection_type
-                    .as_deref()
-                    .is_none_or(|c| !NOT_VIDEO.contains(&c))
-            })
-            .map(|v| Entry {
-                name: v.name.clone(),
-                path: folder_path(std::slice::from_ref(&v.id)),
-                folder: true,
-                video: false,
-            }),
-    );
+    entries.extend(views.iter().filter(|v| video_library(v)).map(|v| Entry {
+        name: v.name.clone(),
+        path: folder_path(std::slice::from_ref(&v.id)),
+        folder: true,
+        video: false,
+    }));
     Folder {
         path: JELLYFIN_ROOT.into(),
         name: "Jellyfin".into(),
         parent: None,
         entries,
+        error: None,
+    }
+}
+
+/// The host of the server address, for a message.
+fn host(server: &str) -> String {
+    livi_jellyfin::Server::parse(server)
+        .ok()
+        .and_then(|s| s.url().host_str().map(str::to_owned))
+        .unwrap_or_else(|| server.trim().to_owned())
+}
+
+const SIGN_IN: &str =
+    "Sign in to Jellyfin under Settings, General, Tab Settings, Media, Sources, Jellyfin.";
+
+/// A failed request said for someone in the driver's seat: what is wrong,
+/// what to try, then the technical cause for a log or a bug report.
+pub fn explain(e: &livi_jellyfin::Error, server: &str) -> String {
+    use livi_jellyfin::Error;
+    let said = match e {
+        Error::Network(_) => format!(
+            "Cannot reach the Jellyfin server at {}. Check the hotspot or Wi-Fi, \
+             and that the server is on.",
+            host(server)
+        ),
+        Error::Status(code) if *code >= 500 => format!(
+            "The Jellyfin server at {} has a problem (HTTP {code}). Try again later.",
+            host(server)
+        ),
+        Error::Status(404) => "Jellyfin no longer has this. Go back and open it again.".into(),
+        Error::Status(code) => format!("The Jellyfin server refused this (HTTP {code})."),
+        Error::BadServer(_) => "The Jellyfin server address is not valid. Change it under \
+             Settings, General, Tab Settings, Media, Sources, Jellyfin."
+            .into(),
+        Error::Unauthorized => format!("Jellyfin signed LIVI out. {SIGN_IN}"),
+        Error::Parse(_) => "The Jellyfin server gave an answer LIVI does not understand.".into(),
+    };
+    match e {
+        Error::Network(why) | Error::Parse(why) => redact(&format!("{said} ({why})")),
+        _ => said,
     }
 }
 
@@ -284,6 +376,11 @@ pub struct Jelly {
     /// Tracks picked for one video, used when its stream is rebuilt.
     pick: Option<(String, livi_jellyfin::Tracks)>,
     name: String,
+    /// The pictures the folder last read wants, until the player takes them.
+    asks: Vec<ArtAsk>,
+    /// Pictures fetched, by [`ArtAsk::key`], oldest first.
+    art: std::collections::HashMap<String, String>,
+    art_order: std::collections::VecDeque<String>,
     pub view: state::Jellyfin,
     #[cfg(feature = "net")]
     http: Option<reqwest::Client>,
@@ -292,6 +389,12 @@ pub struct Jelly {
 }
 
 pub type Result<T> = std::result::Result<T, String>;
+
+/// Pictures fetched for the folder at `folder`: each ask and its JPEG in base64.
+pub struct ArtBatch {
+    pub folder: String,
+    pub art: Vec<(ArtAsk, String)>,
+}
 
 impl Jelly {
     pub fn load(user_data: &Path) -> Self {
@@ -307,6 +410,9 @@ impl Jelly {
             session: None,
             pick: None,
             name: String::new(),
+            asks: Vec::new(),
+            art: std::collections::HashMap::new(),
+            art_order: std::collections::VecDeque::new(),
             view: state::Jellyfin::default(),
             #[cfg(feature = "net")]
             http: None,
@@ -326,6 +432,7 @@ impl Jelly {
             error: error.map(|e| redact(&e)),
             audio: Vec::new(),
             subtitles: Vec::new(),
+            art: Default::default(),
         };
         self.show_tracks();
     }
@@ -371,6 +478,58 @@ impl Jelly {
         true
     }
 
+    /// Shows the pictures of the folder just read that were fetched before,
+    /// and returns the ones still to fetch.
+    pub fn art_for_folder(&mut self) -> Vec<ArtAsk> {
+        let asks = std::mem::take(&mut self.asks);
+        self.view.art.clear();
+        let mut missing = Vec::new();
+        for a in asks {
+            match self.art.get(&a.key()) {
+                Some(b64) => {
+                    self.view.art.insert(a.path, b64.clone());
+                }
+                None => missing.push(a),
+            }
+        }
+        missing
+    }
+
+    /// Keeps a fetched picture, and shows it if its folder is still shown.
+    pub fn art_fetched(&mut self, ask: ArtAsk, b64: String, shown: bool) {
+        let key = ask.key();
+        if self.art.insert(key.clone(), b64.clone()).is_none() {
+            self.art_order.push_back(key);
+        }
+        while self.art_order.len() > ART_KEEP {
+            if let Some(old) = self.art_order.pop_front() {
+                self.art.remove(&old);
+            }
+        }
+        if shown {
+            self.view.art.insert(ask.path, b64);
+        }
+    }
+
+    pub fn art_clear(&mut self) {
+        self.view.art.clear();
+    }
+
+    /// Fetches `asks` on their own task, in batches to `to`; dropping the
+    /// handle does not stop it, aborting it does.
+    pub fn fetch_art(
+        &mut self,
+        asks: Vec<ArtAsk>,
+        folder: String,
+        to: tokio::sync::mpsc::UnboundedSender<ArtBatch>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        if asks.is_empty() || !self.signed_in() {
+            return None;
+        }
+        let auth = self.auth();
+        net::fetch_art(self, auth, asks, folder, to)
+    }
+
     /// How this LIVI shows in the server's dashboard: the car's name.
     pub fn named(&mut self, name: &str) {
         name.clone_into(&mut self.name);
@@ -412,16 +571,19 @@ impl Jelly {
         self.settle(why);
     }
 
-    /// Turns an answer into the player's error; a refused token signs out.
+    /// Turns an answer into the error to show; a refused token signs out.
     fn check<T>(&mut self, r: std::result::Result<T, livi_jellyfin::Error>) -> Result<T> {
         match r {
             Ok(v) => Ok(v),
             Err(livi_jellyfin::Error::Unauthorized) => {
                 self.forget(Some("The server refused LIVI. Sign in again.".into()));
-                Err("not signed in".into())
+                Err(explain(
+                    &livi_jellyfin::Error::Unauthorized,
+                    &self.stored.server,
+                ))
             }
             Err(e) => {
-                let e = redact(&e.to_string());
+                let e = explain(&e, &self.stored.server);
                 self.view.error = Some(e.clone());
                 Err(e)
             }
@@ -431,7 +593,7 @@ impl Jelly {
     /// The folder at `path`, or the error to show.
     pub async fn folder(&mut self, path: &str) -> Result<Folder> {
         if !self.signed_in() {
-            return Err("not signed in".into());
+            return Err(SIGN_IN.into());
         }
         let auth = self.auth();
         match spot(path).ok_or("not a Jellyfin folder")? {
@@ -439,7 +601,10 @@ impl Jelly {
                 let views = net::views(self, &auth).await;
                 let views = self.check(views)?;
                 self.view.error = None;
-                Ok(top(&views.items))
+                let folder = top(&views.items);
+                let shown: Vec<_> = views.items.iter().filter(|v| video_library(v)).collect();
+                self.asks = art_asks(&folder.entries[1..], &shown);
+                Ok(folder)
             }
             Spot::Folder(trail) => {
                 let items = self.list(&auth, &trail).await?;
@@ -452,11 +617,15 @@ impl Jelly {
                     None => String::new(),
                 };
                 self.view.error = None;
+                let listed_items: Vec<_> = items.iter().filter(|i| listed(i)).collect();
+                let entries = entries(&trail, &items);
+                self.asks = art_asks(&entries, &listed_items);
                 Ok(Folder {
                     path: folder_path(&trail),
                     name: title,
                     parent: Some(parent_of(&trail)),
-                    entries: entries(&trail, &items),
+                    entries,
+                    error: None,
                 })
             }
             Spot::Item { .. } => Err("not a folder".into()),
@@ -482,7 +651,7 @@ impl Jelly {
             return Err("not a Jellyfin video".into());
         };
         if !self.signed_in() {
-            return Err("not signed in".into());
+            return Err(SIGN_IN.into());
         }
         let auth = self.auth();
         let videos: Vec<Video> = self
@@ -506,7 +675,7 @@ impl Jelly {
     /// The stream URL for `v`. It holds the token: never print it unmasked.
     pub async fn stream(&mut self, v: &Video) -> Result<String> {
         if !self.signed_in() {
-            return Err("not signed in".into());
+            return Err(SIGN_IN.into());
         }
         let auth = self.auth();
         let picked = match &self.pick {
@@ -618,9 +787,64 @@ mod net {
     use livi_jellyfin::client::Client;
     use livi_jellyfin::{Auth, Device, Error, Item, Items, Profile, Server, Stream, Tracks};
 
-    use super::{Jelly, Session};
+    use super::{ArtAsk, ArtBatch, Jelly, Session};
 
     const PAGE: u32 = 500;
+    /// Pictures fetched at once, and sent to the player together.
+    const ART_AT_ONCE: usize = 6;
+    const ART_BATCH: usize = 12;
+    /// A picture bigger than this is not a list thumbnail: it is left out.
+    const ART_MAX_BYTES: usize = 256 * 1024;
+
+    pub fn fetch_art(
+        j: &mut Jelly,
+        auth: Auth,
+        asks: Vec<ArtAsk>,
+        folder: String,
+        to: tokio::sync::mpsc::UnboundedSender<ArtBatch>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        use base64::Engine;
+        use futures_util::StreamExt;
+        let c = signed(j).ok()?;
+        Some(tokio::spawn(async move {
+            let (c, auth) = (&c, &auth);
+            let mut batches = futures_util::stream::iter(asks)
+                .map(|a| async move {
+                    let got = c.image(auth, &a.item, &a.tag, super::ART_HEIGHT).await;
+                    (a, got)
+                })
+                .buffer_unordered(ART_AT_ONCE)
+                .ready_chunks(ART_BATCH);
+            while let Some(batch) = batches.next().await {
+                let mut art = Vec::new();
+                let mut unreachable = None;
+                for (a, got) in batch {
+                    match got {
+                        Ok(b) if !b.is_empty() && b.len() <= ART_MAX_BYTES => {
+                            art.push((a, base64::engine::general_purpose::STANDARD.encode(b)));
+                        }
+                        Ok(_) => {}
+                        Err(e @ Error::Network(_)) => unreachable = Some(e),
+                        Err(e) => eprintln!("[jellyfin] no picture for {}: {e}", a.item),
+                    }
+                }
+                let more = art.is_empty()
+                    || to
+                        .send(ArtBatch {
+                            folder: folder.clone(),
+                            art,
+                        })
+                        .is_ok();
+                if let Some(e) = unreachable {
+                    eprintln!("[jellyfin] pictures stopped, the server is out of reach: {e}");
+                    return;
+                }
+                if !more {
+                    return;
+                }
+            }
+        }))
+    }
     const RESUME_LIMIT: u32 = 50;
 
     fn http(j: &Jelly) -> std::result::Result<reqwest::Client, Error> {
@@ -747,7 +971,17 @@ mod net {
 mod net {
     use livi_jellyfin::{Auth, Device, Error, Item, Items, Stream};
 
-    use super::{Jelly, Session};
+    use super::{ArtAsk, ArtBatch, Jelly, Session};
+
+    pub fn fetch_art(
+        _: &mut Jelly,
+        _: Auth,
+        _: Vec<ArtAsk>,
+        _: String,
+        _: tokio::sync::mpsc::UnboundedSender<ArtBatch>,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        None
+    }
 
     pub async fn local(_: &mut Jelly, remote: &str) -> String {
         remote.to_owned()
@@ -889,6 +1123,23 @@ mod tests {
             }
         }
         let video = video.ok_or("no video within six folders")?;
+        let asks = j.art_for_folder();
+        println!("{} pictures to fetch", asks.len());
+        let (to, mut got) = tokio::sync::mpsc::unbounded_channel();
+        if let Some(task) = j.fetch_art(asks.into_iter().take(3).collect(), at.clone(), to) {
+            task.await.map_err(|e| e.to_string())?;
+            let batch = got.try_recv().map_err(|_| "no picture came back")?;
+            for (ask, b64) in &batch.art {
+                use base64::Engine;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| e.to_string())?;
+                println!("picture of {}: {} bytes", ask.path, bytes.len());
+                if !bytes.starts_with(&[0xff, 0xd8]) {
+                    return Err(format!("{} is not a JPEG", ask.path));
+                }
+            }
+        }
         let (queue, here) = j.queue(&video).await?;
         let v = queue[here].clone();
         println!(
@@ -1187,6 +1438,114 @@ mod tests {
             "x?api_key=secret down".into(),
         )));
         assert!(r.unwrap_err().contains("api_key=***"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failure_says_what_to_do_and_keeps_the_cause() {
+        use livi_jellyfin::Error;
+        let server = "https://jf.example.com:8920/jellyfin";
+        let net = explain(&Error::Network("tcp connect error".into()), server);
+        assert!(net.starts_with("Cannot reach the Jellyfin server at jf.example.com."));
+        assert!(net.contains("hotspot"));
+        assert!(net.ends_with("(tcp connect error)"));
+        let down = explain(&Error::Status(503), server);
+        assert!(down.contains("HTTP 503") && down.contains("later"));
+        assert!(explain(&Error::Status(404), server).contains("Go back"));
+        assert!(explain(&Error::BadServer("x".into()), server).contains("Settings, General"));
+        assert!(explain(&Error::Unauthorized, server).contains("Sign in to Jellyfin"));
+    }
+
+    #[test]
+    fn a_failure_never_shows_a_token() {
+        let e = livi_jellyfin::Error::Network(
+            "error for http://h/Videos/1/main.m3u8?api_key=s3cret".into(),
+        );
+        let said = explain(&e, "http://h");
+        assert!(!said.contains("s3cret"), "{said}");
+    }
+
+    #[test]
+    fn up_from_a_folder_is_its_trail_without_the_last_id() {
+        assert_eq!(parent_path("jellyfin:"), None);
+        assert_eq!(parent_path("jellyfin:/a"), Some("jellyfin:".into()));
+        assert_eq!(parent_path("jellyfin:/a/b"), Some("jellyfin:/a".into()));
+        assert_eq!(parent_path("jellyfin:/a/@v"), Some("jellyfin:/a".into()));
+        assert_eq!(parent_path("/media/usb"), None);
+    }
+
+    fn pictured(id: &str, folder: bool, tag: Option<&str>) -> livi_jellyfin::Item {
+        let mut i = item(id, id, folder);
+        if let Some(t) = tag {
+            i.image_tags.insert("Primary".into(), t.into());
+        }
+        i
+    }
+
+    #[test]
+    fn each_listed_entry_asks_for_its_own_picture() {
+        let trail = ids(&["lib"]);
+        let mut book = pictured("book", false, Some("tb"));
+        book.media_type = Some("Book".into());
+        let items = [
+            pictured("show", true, Some("t1")),
+            book,
+            pictured("film", false, None),
+            pictured("clip", false, Some("t3")),
+        ];
+        let shown = entries(&trail, &items);
+        let listed_items: Vec<_> = items.iter().filter(|i| listed(i)).collect();
+        let asks = art_asks(&shown, &listed_items);
+        assert_eq!(
+            asks,
+            [
+                ArtAsk {
+                    path: "jellyfin:/lib/show".into(),
+                    item: "show".into(),
+                    tag: "t1".into(),
+                },
+                ArtAsk {
+                    path: "jellyfin:/lib/@clip".into(),
+                    item: "clip".into(),
+                    tag: "t3".into(),
+                },
+            ],
+            "the book is not listed, so its picture cannot land on the next entry"
+        );
+    }
+
+    #[test]
+    fn pictures_come_from_the_cache_and_the_oldest_go() {
+        let dir = std::env::temp_dir().join(format!("livi-jf-art-{}", std::process::id()));
+        let mut j = Jelly::load(&dir);
+        let ask = |n: usize| ArtAsk {
+            path: format!("jellyfin:/l/@v{n}"),
+            item: format!("v{n}"),
+            tag: "t".into(),
+        };
+        j.asks = vec![ask(0), ask(1)];
+        assert_eq!(j.art_for_folder(), [ask(0), ask(1)], "nothing fetched yet");
+        j.art_fetched(ask(0), "AAA".into(), true);
+        assert_eq!(
+            j.view.art.get("jellyfin:/l/@v0").map(String::as_str),
+            Some("AAA")
+        );
+        j.art_fetched(ask(1), "BBB".into(), false);
+        assert!(
+            !j.view.art.contains_key("jellyfin:/l/@v1"),
+            "its folder is gone"
+        );
+
+        j.asks = vec![ask(0), ask(1), ask(2)];
+        assert_eq!(j.art_for_folder(), [ask(2)], "two were fetched before");
+        assert_eq!(j.view.art.len(), 2);
+
+        for n in 3..(ART_KEEP + 3) {
+            j.art_fetched(ask(n), "C".into(), false);
+        }
+        j.asks = vec![ask(0)];
+        assert_eq!(j.art_for_folder(), [ask(0)], "the oldest was let go");
+        assert_eq!(j.art.len(), ART_KEEP);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

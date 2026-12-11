@@ -46,6 +46,9 @@ struct Live {
     sources: Vec<Source>,
     current: Option<Source>,
     wanted: Option<String>,
+    /// Pictures of the shown Jellyfin folder's entries, by entry path.
+    folder_art: crate::media::Art,
+    jellyfin_busy: bool,
 }
 
 struct Rows {
@@ -255,27 +258,71 @@ pub fn apply_cd(ui: &AppWindow, cd: Cd) {
     settle(ui, &before);
 }
 
+/// The folder list, with the pictures there are and why it is empty.
+fn render_entries(ui: &AppWindow) {
+    let d = ui.global::<DabState>();
+    let (entries, up, error, busy) = LIVE.with_borrow(|l| {
+        let folder = l.files.folder.as_ref();
+        let jellyfin = folder.is_some_and(|f| is_jellyfin(&f.path));
+        let entries: Vec<FileEntry> = folder
+            .map(|f| f.entries.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .map(|e| {
+                let art = l.folder_art.get(&e.path);
+                FileEntry {
+                    name: e.name.as_str().into(),
+                    folder: e.folder,
+                    video: e.video,
+                    playing: l.files.file.as_deref() == Some(e.path.as_str()),
+                    has_art: art.is_some(),
+                    art: art.cloned().map(Image::from_rgba8).unwrap_or_default(),
+                }
+            })
+            .collect();
+        (
+            entries,
+            folder.is_some_and(|f| f.parent.is_some()),
+            folder.and_then(|f| f.error.clone()).unwrap_or_default(),
+            jellyfin && l.jellyfin_busy,
+        )
+    });
+    d.set_files_art(entries.iter().any(|e| e.has_art));
+    d.set_entries(ModelRc::from(Rc::new(VecModel::from(entries))));
+    d.set_folder_up(up);
+    d.set_files_error(error.into());
+    d.set_files_busy(busy);
+}
+
 pub fn apply_files(ui: &AppWindow, files: Files) {
     let before = path(ui);
-    let d = ui.global::<DabState>();
-    let folder = files.folder.clone().unwrap_or_default();
-    let entries: Vec<FileEntry> = folder
-        .entries
-        .iter()
-        .map(|e| FileEntry {
-            name: e.name.as_str().into(),
-            folder: e.folder,
-            video: e.video,
-            playing: files.file.as_deref() == Some(e.path.as_str()),
-        })
-        .collect();
-    d.set_entries(ModelRc::from(Rc::new(VecModel::from(entries))));
-    d.set_folder_up(folder.parent.is_some());
     ui.set_local_video(files.video);
+    let failed = !files.active
+        && files
+            .folder
+            .as_ref()
+            .is_some_and(|f| f.error.is_some() && is_jellyfin(&f.path));
     LIVE.with_borrow_mut(|l| l.files = files);
+    render_entries(ui);
+    if failed {
+        ui.global::<DabState>().set_files_browsing(true);
+    }
     render_track(ui);
     render_sources(ui);
     settle(ui, &before);
+}
+
+/// Jellyfin's pictures for the shown folder, and whether it is busy.
+pub fn apply_jellyfin(
+    ui: &AppWindow,
+    j: &livi_core_proto::state::Jellyfin,
+    art: crate::media::Art,
+) {
+    LIVE.with_borrow_mut(|l| {
+        l.folder_art = art;
+        l.jellyfin_busy = j.busy;
+    });
+    render_entries(ui);
 }
 
 struct Track {
@@ -789,9 +836,13 @@ pub fn set_texts(ui: &AppWindow, tr: impl Fn(&str, &str) -> String) {
     t.set_no_fm_stations(tr("media.noFmStations", "No stations yet").into());
     t.set_no_artwork(tr("media.noArtwork", "No Artwork").into());
     t.set_no_files(tr("media.noFiles", "No music here").into());
+    ui.global::<DabState>()
+        .set_files_loading(tr("media.loading", "Loading…").into());
     t.set_audio_tracks(tr("media.audioTracks", "Audio").into());
     t.set_subtitles(tr("media.subtitles", "Subtitles").into());
     t.set_subtitles_off(tr("media.subtitlesOff", "Off").into());
+    t.set_volume(tr("media.volume", "Volume").into());
+    t.set_video_volume(tr("settings.videoVolume", "Video Volume").into());
     render_sources(ui);
 }
 
@@ -975,6 +1026,15 @@ pub fn wire(ui: &AppWindow, client: &Client) {
             }
             ui.global::<DabState>().set_files_browsing(false);
             c.act(Action::FilesPlay { path: entry.path });
+        }
+    });
+    d.on_files_retry({
+        let c = client.clone();
+        move || {
+            let here = LIVE.with_borrow(|l| l.files.folder.as_ref().map(|f| f.path.clone()));
+            if let Some(path) = here {
+                c.act(Action::FilesOpen { path });
+            }
         }
     });
     d.on_files_up({

@@ -61,6 +61,10 @@ impl UrlPlay for Shown<UrlPlayer> {
         UrlPlayer::set_muted(&self.view, muted)
     }
 
+    fn set_volume(&self, level: f64) {
+        UrlPlayer::set_volume(&self.view, level)
+    }
+
     fn status(&self) -> UrlStatus {
         UrlPlayer::status(&self.view)
     }

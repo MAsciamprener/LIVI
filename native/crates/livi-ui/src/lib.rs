@@ -218,7 +218,10 @@ fn apply(ui: &AppWindow, update: Update) {
         Update::Line(l) => media_ui::apply_line(ui, l),
         Update::Cd(c) => media_ui::apply_cd(ui, c),
         Update::Files(f) => media_ui::apply_files(ui, *f),
-        Update::Jellyfin(j) => video_ui::tracks(ui, &j),
+        Update::Jellyfin(j, art) => {
+            video_ui::tracks(ui, &j);
+            media_ui::apply_jellyfin(ui, &j, art);
+        }
         Update::Sources(list) => media_ui::apply_sources(ui, list),
         Update::Dash(d) => {
             let before = dashboard_ui::map_shown(ui);
@@ -279,6 +282,7 @@ fn apply(ui: &AppWindow, update: Update) {
             }
         }),
         Update::Volume(level) => overlay_ui::volume(ui, level),
+        Update::VideoVolume(level, gain) => video_ui::volume(ui, level, gain),
         Update::PhoneName(name) => overlay_ui::phone(ui, &name),
         Update::Camera(found) => ui.set_camera_found(found),
         Update::MainMask(mask) => ui.set_main_mask(dashboard_ui::mask_data(mask)),
@@ -675,8 +679,10 @@ pub fn run(
     if let Some(state) = fixture {
         let mut mirror = client.mirror();
         *mirror = Mirror::new(State::filled(state));
-        let updates = Follow::default().changed(None, &mirror.state);
+        let mut follow = Follow::default();
+        let mut updates = follow.changed(None, &mirror.state);
         drop(mirror);
+        follow.decode(&mut updates);
         updates.into_iter().for_each(|u| apply(&ui, u));
     }
 

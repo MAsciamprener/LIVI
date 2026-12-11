@@ -114,6 +114,9 @@ pub struct Config {
     pub nav_volume: f64,
     pub voice_assistant_volume: f64,
     pub call_volume: f64,
+    /// The video player's gain on top of the system volume, for files and
+    /// Jellyfin: 1.0 plays a video as it is, up to 3.0 lifts a quiet one.
+    pub video_volume: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_sounds_volume: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -795,6 +798,7 @@ pub fn defaults() -> Config {
         nav_volume: 0.95,
         voice_assistant_volume: 0.95,
         call_volume: 0.95,
+        video_volume: 1.0,
         system_sounds_volume: Some(0.75),
         audio_output_device: empty(),
         audio_output_device_label: empty(),

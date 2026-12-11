@@ -32,6 +32,7 @@ pub const OP_CAMERAS_WATCH: u8 = 27;
 pub const OP_AUDIO_MUTE: u8 = 28;
 pub const OP_AUDIO_EQ: u8 = 29;
 pub const OP_FILE_OPEN: u8 = 30;
+pub const OP_PLAY_VOLUME: u8 = 31;
 
 pub const REPLY_PORT: u8 = 1;
 pub const REPLY_CONFIG: u8 = 2;

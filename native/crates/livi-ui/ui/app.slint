@@ -42,6 +42,8 @@ export component AppWindow inherits Window {
     in property <bool> local-video;
     in property <[TrackChoice]> video-audio;
     in property <[TrackChoice]> video-subtitles;
+    in property <int> video-volume-percent;
+    in property <[TrackChoice]> video-gains;
     in property <bool> held;
     in-out property <bool> mirror-shown: true;
     in-out property <int> mirror-idle;
@@ -68,6 +70,8 @@ export component AppWindow inherits Window {
     callback video-close();
     callback video-audio-pick(int);
     callback video-subtitle-pick(int);
+    callback video-volume-step(int);
+    callback video-gain-pick(int);
     callback mirror-leave();
     callback play-pause();
     callback prev();
@@ -219,6 +223,13 @@ export component AppWindow inherits Window {
                     subtitles-title: MediaText.subtitles;
                     pick-audio(i) => { root.video-audio-pick(i); }
                     pick-subtitle(i) => { root.video-subtitle-pick(i); }
+                    has-volume: true;
+                    volume-percent: root.video-volume-percent;
+                    gains: root.video-gains;
+                    volume-title: MediaText.volume;
+                    gain-title: MediaText.video-volume;
+                    volume-step(d) => { root.video-volume-step(d); }
+                    pick-gain(i) => { root.video-gain-pick(i); }
                 }
             }
             if root.page == Page.media && !root.local-video: MediaPage {

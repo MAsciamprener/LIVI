@@ -81,6 +81,11 @@ fn serve_plane(mut conn: UnixStream) {
                         player.seek(to);
                     }
                 }
+                ui_planes::PLAY_VOLUME => {
+                    if let (Some((_, player)), Some(level)) = (&playing, f64_of(m.rest)) {
+                        player.set_volume(level);
+                    }
+                }
                 ui_planes::PLAY_MUTE => {
                     if let Some((_, player)) = &playing {
                         player.set_muted(m.rest.first() == Some(&1));

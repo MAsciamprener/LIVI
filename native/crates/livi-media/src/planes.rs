@@ -245,6 +245,10 @@ impl VideoPlane {
         self.gst.set_play_muted(PLANE_VIDEO, muted);
     }
 
+    pub fn set_volume(&self, level: f64) {
+        self.gst.set_play_volume(PLANE_VIDEO, level);
+    }
+
     pub fn set_shown(&self, shown: bool) {
         self.shown.store(shown, Ordering::SeqCst);
         self.comp.videoshow(VIDEO_TAG, shown);

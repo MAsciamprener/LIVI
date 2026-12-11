@@ -177,12 +177,19 @@ impl Server {
         )
     }
 
-    /// Cover art. Public on a stock server, so no token goes in the URL.
+    /// Cover art, scaled by the server and always as JPEG, which LIVI
+    /// decodes everywhere (a server may otherwise answer with WebP). Public
+    /// on a stock server, so no token goes in the URL.
     pub fn image(&self, item_id: &str, tag: &str, max_height: u32) -> Url {
         let max_height = max_height.to_string();
         self.endpoint(
             &format!("Items/{}/Images/Primary", seg(item_id)),
-            &[("maxHeight", &max_height), ("tag", tag)],
+            &[
+                ("maxHeight", &max_height),
+                ("quality", "80"),
+                ("format", "Jpg"),
+                ("tag", tag),
+            ],
         )
     }
 
@@ -581,6 +588,8 @@ pub struct Item {
     pub index_number: Option<u32>,
     pub parent_index_number: Option<u32>,
     pub series_name: Option<String>,
+    pub series_id: Option<String>,
+    pub series_primary_image_tag: Option<String>,
     pub image_tags: HashMap<String, String>,
     pub user_data: Option<UserData>,
 }
@@ -609,6 +618,18 @@ impl Item {
 
     pub fn image_tag(&self) -> Option<&str> {
         self.image_tags.get("Primary").map(String::as_str)
+    }
+
+    /// The item and tag to fetch a picture of this item from: its own, or
+    /// for an episode without one, its series' poster.
+    pub fn picture(&self) -> Option<(&str, &str)> {
+        if let Some(tag) = self.image_tag() {
+            return Some((self.id.as_str(), tag));
+        }
+        Some((
+            self.series_id.as_deref()?,
+            self.series_primary_image_tag.as_deref()?,
+        ))
     }
 
     /// A line for a list: "S1E3 · Name" for episodes, "Name (2009)" for films.
@@ -867,6 +888,10 @@ mod tests {
         assert!(url.path().ends_with("/PlaybackInfo"));
         let img = s.image("a/b", "t", 300);
         assert_eq!(img.path(), "/Items/a%2Fb/Images/Primary");
+        let q: HashMap<_, _> = img.query_pairs().into_owned().collect();
+        assert_eq!(q["format"], "Jpg", "JPEG, which LIVI can decode");
+        assert_eq!(q["maxHeight"], "300");
+        assert!(!q.contains_key("api_key") && !q.contains_key("ApiKey"));
     }
 
     #[test]
@@ -886,7 +911,7 @@ mod tests {
                  "UserData": {"PlaybackPositionTicks": 6000000000, "Played": false}},
                 {"Id": "e1", "Name": "Pilot", "Type": "Episode", "IsFolder": false,
                  "MediaType": "Video", "ParentIndexNumber": 1, "IndexNumber": 3,
-                 "SeriesName": "Show"},
+                 "SeriesName": "Show", "SeriesId": "s1", "SeriesPrimaryImageTag": "tagS"},
                 {"Id": "s1", "Name": "Show", "Type": "Series", "IsFolder": true,
                  "SomethingNew": [1, 2, 3]}
             ],
@@ -903,11 +928,14 @@ mod tests {
         assert_eq!(movie.duration_ms(), Some(10_200_000));
         assert_eq!(movie.resume_ms(), 600_000);
         assert_eq!(movie.image_tag(), Some("tagA"));
+        assert_eq!(movie.picture(), Some(("m1", "tagA")));
         assert_eq!(episode.label(), "S1E3 · Pilot");
+        assert_eq!(episode.picture(), Some(("s1", "tagS")), "the series poster");
         assert!(episode.playable());
         assert_eq!(episode.resume_ms(), 0);
         assert!(!series.playable());
         assert_eq!(series.label(), "Show");
+        assert_eq!(series.picture(), None, "no picture at all");
     }
 
     #[test]
