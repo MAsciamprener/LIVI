@@ -100,10 +100,12 @@ pub(crate) fn name_window(msg: &gst::MessageRef, plane: u32) {
     let Some((tag, _)) = livi_output_proto::plane_place(plane) else {
         return;
     };
+    // playbin3 wraps the sink in playsink, which passes the request on as
+    // its own, so the waylandsink may be inside the element that asks.
     let Some(feeder) = msg
         .src()
         .and_then(|s| s.downcast_ref::<gst::Element>())
-        .filter(|sink| sink.factory().is_some_and(|f| f.name() == "waylandsink"))
+        .and_then(|asker| find_factory(asker, "waylandsink"))
         .and_then(|sink| sink.static_pad("sink"))
         .and_then(|pad| pad.peer())
     else {
@@ -115,6 +117,19 @@ pub(crate) fn name_window(msg: &gst::MessageRef, plane: u32) {
         let _ = &naming;
         gst::PadProbeReturn::Remove
     });
+}
+
+/// `element` when it is made by `factory`, else the first element inside it
+/// that is.
+fn find_factory(element: &gst::Element, factory: &str) -> Option<gst::Element> {
+    if element.factory().is_some_and(|f| f.name() == factory) {
+        return Some(element.clone());
+    }
+    element
+        .downcast_ref::<gst::Bin>()?
+        .iterate_all_by_element_factory_name(factory)
+        .into_iter()
+        .find_map(Result::ok)
 }
 
 pub fn log_bus_messages(pipeline: &gst::Pipeline, plane: u32) {
@@ -870,4 +885,26 @@ pub fn probe(codec: VideoCodec) -> (bool, bool) {
             .unwrap_or(""),
     );
     (hw, sw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sink_is_found_inside_the_bin_that_asks_for_a_window() {
+        ensure_init();
+        let Ok(sink) = gst::ElementFactory::make("fakesink").name("inner").build() else {
+            return;
+        };
+        let inner = gst::Bin::new();
+        inner.add(&sink).unwrap();
+        let outer = gst::Bin::new();
+        outer.add(&inner).unwrap();
+
+        let found = |e: &gst::Element| find_factory(e, "fakesink").map(|s| s.name().to_string());
+        assert_eq!(found(sink.upcast_ref()).as_deref(), Some("inner"));
+        assert_eq!(found(outer.upcast_ref()).as_deref(), Some("inner"));
+        assert_eq!(find_factory(outer.upcast_ref(), "waylandsink"), None);
+    }
 }
