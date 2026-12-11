@@ -432,7 +432,10 @@
     "hideStation": "Приховати станцію",
     "showStation": "Показати станцію",
     "noArtwork": "Немає обкладинки",
-    "noFiles": "Тут немає музики"
+    "noFiles": "Тут немає музики",
+    "audioTracks": "Аудіо",
+    "subtitles": "Субтитри",
+    "subtitlesOff": "Вимкнено"
   },
   "camera": {
     "noCamera": "Камеру не знайдено"

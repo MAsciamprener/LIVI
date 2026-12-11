@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use livi_core_proto::state::{Cd, Files, Front, Line, Protocol, State, VideoPlayback};
+use livi_core_proto::state::{Cd, Files, Front, Jellyfin, Line, Protocol, State, VideoPlayback};
 use livi_ui_model::shell::{Look, look};
 use livi_ui_model::sources::{Source, sources};
 
@@ -21,6 +21,7 @@ pub enum Update {
     Line(Line),
     Cd(Cd),
     Files(Box<Files>),
+    Jellyfin(Box<Jellyfin>),
     Sources(Vec<Source>),
     Dash(Box<DashView>),
     DashOn(livi_core_proto::state::Screen, Box<DashView>),
@@ -61,6 +62,7 @@ pub struct Follow {
     line: Option<Line>,
     cd: Option<Cd>,
     files: Option<Files>,
+    jellyfin: Option<Jellyfin>,
     sources: Option<Vec<Source>>,
     look: Option<Look>,
     kiosk: Option<bool>,
@@ -122,6 +124,10 @@ impl Follow {
         if hit("files") && self.files.as_ref() != Some(&state.files) {
             self.files = Some(state.files.clone());
             out.push(Update::Files(Box::new(state.files.clone())));
+        }
+        if hit("jellyfin") && self.jellyfin.as_ref() != Some(&state.jellyfin) {
+            self.jellyfin = Some(state.jellyfin.clone());
+            out.push(Update::Jellyfin(Box::new(state.jellyfin.clone())));
         }
         if hit("library") || hit("config") || hit("dab") || hit("line") || hit("jellyfin") {
             let now = sources(state);

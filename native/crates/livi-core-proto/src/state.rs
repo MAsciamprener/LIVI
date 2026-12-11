@@ -219,6 +219,18 @@ pub struct Jellyfin {
     pub user: String,
     pub busy: bool,
     pub error: Option<String>,
+    /// The playing video's tracks, for the pickers; empty when none plays.
+    pub audio: Vec<TrackOption>,
+    pub subtitles: Vec<TrackOption>,
+}
+
+/// One audio or subtitle track of the playing video, by the server's index.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TrackOption {
+    pub index: u32,
+    pub label: String,
+    pub on: bool,
 }
 
 /// Paths under this prefix name Jellyfin folders and items, so they travel

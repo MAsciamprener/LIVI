@@ -218,6 +218,7 @@ fn apply(ui: &AppWindow, update: Update) {
         Update::Line(l) => media_ui::apply_line(ui, l),
         Update::Cd(c) => media_ui::apply_cd(ui, c),
         Update::Files(f) => media_ui::apply_files(ui, *f),
+        Update::Jellyfin(j) => video_ui::tracks(ui, &j),
         Update::Sources(list) => media_ui::apply_sources(ui, list),
         Update::Dash(d) => {
             let before = dashboard_ui::map_shown(ui);

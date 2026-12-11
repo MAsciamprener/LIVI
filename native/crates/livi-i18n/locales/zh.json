@@ -432,7 +432,10 @@
     "hideStation": "隐藏电台",
     "showStation": "显示电台",
     "noArtwork": "暂无封面",
-    "noFiles": "这里没有音乐"
+    "noFiles": "这里没有音乐",
+    "audioTracks": "音轨",
+    "subtitles": "字幕",
+    "subtitlesOff": "关闭"
   },
   "camera": {
     "noCamera": "未找到摄像头"

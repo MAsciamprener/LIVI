@@ -432,7 +432,10 @@
     "hideStation": "Masquer la station",
     "showStation": "Afficher la station",
     "noArtwork": "Pas de pochette",
-    "noFiles": "Pas de musique ici"
+    "noFiles": "Pas de musique ici",
+    "audioTracks": "Audio",
+    "subtitles": "Sous-titres",
+    "subtitlesOff": "Désactivés"
   },
   "camera": {
     "noCamera": "Aucune caméra trouvée"

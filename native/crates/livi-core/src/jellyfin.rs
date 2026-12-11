@@ -182,6 +182,57 @@ struct Stored {
     user_id: String,
     user_name: String,
     token: String,
+    prefs: Prefs,
+}
+
+/// The languages last picked, carried to the next video: most files have
+/// several tracks, and the same choice is wanted episode after episode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Prefs {
+    /// No language: the server's own choice.
+    audio: Option<String>,
+    /// No language: subtitles off.
+    subtitles: Option<String>,
+}
+
+fn speaks(t: &livi_jellyfin::MediaTrack, language: &str) -> bool {
+    t.language
+        .as_deref()
+        .is_some_and(|l| l.eq_ignore_ascii_case(language))
+}
+
+/// The tracks `prefs` asks for among `tracks`; a language the file lacks
+/// leaves that choice to the server (audio) or off (subtitles).
+fn preferred(tracks: &[livi_jellyfin::MediaTrack], prefs: &Prefs) -> livi_jellyfin::Tracks {
+    let audio = prefs.audio.as_deref().and_then(|l| {
+        tracks
+            .iter()
+            .find(|t| t.is_audio() && speaks(t, l))
+            .map(|t| t.index)
+    });
+    let subtitle = prefs.subtitles.as_deref().and_then(|l| {
+        let mut subs = tracks.iter().filter(|t| t.is_subtitle() && speaks(t, l));
+        let first = subs.clone().next();
+        subs.find(|t| !t.is_forced).or(first).map(|t| t.index)
+    });
+    livi_jellyfin::Tracks { audio, subtitle }
+}
+
+fn options(
+    tracks: &[livi_jellyfin::MediaTrack],
+    keep: impl Fn(&livi_jellyfin::MediaTrack) -> bool,
+    on: Option<u32>,
+) -> Vec<state::TrackOption> {
+    tracks
+        .iter()
+        .filter(|t| keep(t))
+        .map(|t| state::TrackOption {
+            index: t.index,
+            label: t.label(),
+            on: on == Some(t.index),
+        })
+        .collect()
 }
 
 impl Stored {
@@ -219,12 +270,16 @@ struct Session {
     item: String,
     play_session: String,
     reported_ms: u32,
+    tracks: Vec<livi_jellyfin::MediaTrack>,
+    chosen: livi_jellyfin::Tracks,
 }
 
 pub struct Jelly {
     file: PathBuf,
     stored: Stored,
     session: Option<Session>,
+    /// Tracks picked for one video, used when its stream is rebuilt.
+    pick: Option<(String, livi_jellyfin::Tracks)>,
     name: String,
     pub view: state::Jellyfin,
     #[cfg(feature = "net")]
@@ -245,6 +300,7 @@ impl Jelly {
             file,
             stored,
             session: None,
+            pick: None,
             name: String::new(),
             view: state::Jellyfin::default(),
             #[cfg(feature = "net")]
@@ -261,7 +317,51 @@ impl Jelly {
             user: self.stored.user_name.clone(),
             busy: false,
             error: error.map(|e| redact(&e)),
+            audio: Vec::new(),
+            subtitles: Vec::new(),
         };
+        self.show_tracks();
+    }
+
+    fn show_tracks(&mut self) {
+        let (audio, subtitles) = match &self.session {
+            Some(s) => (
+                options(
+                    &s.tracks,
+                    livi_jellyfin::MediaTrack::is_audio,
+                    s.chosen.audio,
+                ),
+                options(
+                    &s.tracks,
+                    livi_jellyfin::MediaTrack::is_subtitle,
+                    s.chosen.subtitle,
+                ),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        self.view.audio = audio;
+        self.view.subtitles = subtitles;
+    }
+
+    /// Picks the tracks for the playing video and remembers their languages
+    /// for the next ones. The caller restarts the stream to apply them.
+    pub fn choose(&mut self, audio: Option<u32>, subtitle: Option<u32>) -> bool {
+        let Some(s) = &self.session else {
+            return false;
+        };
+        let language = |i: u32| {
+            s.tracks
+                .iter()
+                .find(|t| t.index == i)
+                .and_then(|t| t.language.clone())
+        };
+        if let Some(l) = audio.and_then(language) {
+            self.stored.prefs.audio = Some(l);
+        }
+        self.stored.prefs.subtitles = subtitle.and_then(language);
+        self.pick = Some((s.item.clone(), livi_jellyfin::Tracks { audio, subtitle }));
+        self.stored.save(&self.file);
+        true
     }
 
     /// How this LIVI shows in the server's dashboard: the car's name.
@@ -402,8 +502,24 @@ impl Jelly {
             return Err("not signed in".into());
         }
         let auth = self.auth();
-        let stream = net::playback(self, &auth, &v.id).await;
-        let stream = self.check(stream)?;
+        let picked = match &self.pick {
+            Some((item, t)) if *item == v.id => Some(*t),
+            _ => None,
+        };
+        let asked = picked.unwrap_or_default();
+        let stream = net::playback(self, &auth, &v.id, asked).await;
+        let mut stream = self.check(stream)?;
+        if picked.is_none() {
+            let p = preferred(&stream.tracks, &self.stored.prefs);
+            let want = livi_jellyfin::Tracks {
+                audio: p.audio.or(stream.chosen.audio),
+                subtitle: p.subtitle,
+            };
+            if want != stream.chosen {
+                let again = net::playback(self, &auth, &v.id, want).await;
+                stream = self.check(again)?;
+            }
+        }
         if !stream.token_in_url {
             return Err("the server's stream needs a header LIVI cannot send".into());
         }
@@ -412,7 +528,10 @@ impl Jelly {
             item: v.id.clone(),
             play_session: stream.play_session_id.clone(),
             reported_ms: 0,
+            tracks: stream.tracks.clone(),
+            chosen: stream.chosen,
         });
+        self.show_tracks();
         Ok(stream.url.to_string())
     }
 
@@ -444,6 +563,7 @@ impl Jelly {
         let Some(s) = self.session.take() else {
             return;
         };
+        self.show_tracks();
         let auth = self.auth();
         net::report(self, auth, s, at_ms, net::Report::Stopped);
     }
@@ -563,9 +683,10 @@ mod net {
         j: &mut Jelly,
         auth: &Auth,
         id: &str,
+        tracks: Tracks,
     ) -> std::result::Result<Stream, Error> {
         signed(j)?
-            .playback(auth, id, &Profile::default(), 0, Tracks::default())
+            .playback(auth, id, &Profile::default(), 0, tracks)
             .await
     }
 
@@ -634,7 +755,12 @@ mod net {
         off()
     }
 
-    pub async fn playback(_: &mut Jelly, _: &Auth, _: &str) -> std::result::Result<Stream, Error> {
+    pub async fn playback(
+        _: &mut Jelly,
+        _: &Auth,
+        _: &str,
+        _: livi_jellyfin::Tracks,
+    ) -> std::result::Result<Stream, Error> {
         off()
     }
 
@@ -742,9 +868,6 @@ mod tests {
         );
         let url = j.stream(&v).await?;
         println!("stream: {}", redact(&url));
-        j.started(0);
-        j.stopped(1_000);
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         // With subtitles off the server still writes `SubtitleMethod=Encode`
         // (its default), but no `SubtitleStreamIndex`, so nothing is burned in.
         let burned = url
@@ -754,7 +877,134 @@ mod tests {
         if burned {
             return Err("subtitles were asked off but the server burns one in".into());
         }
+        let audio: Vec<_> = j.view.audio.iter().map(|t| (t.index, t.on)).collect();
+        let subs: Vec<_> = j.view.subtitles.iter().map(|t| t.index).collect();
+        println!("audio tracks {audio:?}, subtitle tracks {subs:?}");
+        if audio.is_empty() {
+            return Err("the stream lists no audio tracks for the picker".into());
+        }
+        let other = audio.iter().find(|(_, on)| !on).map(|(i, _)| *i);
+        if let (Some(a), Some(&sub)) = (other.or(audio.first().map(|t| t.0)), subs.first()) {
+            j.choose(Some(a), Some(sub));
+            let url = j.stream(&v).await?;
+            let has = |k: &str, want: u32| {
+                url.split(['?', '&'])
+                    .filter_map(|p| p.split_once('='))
+                    .any(|(key, val)| key.eq_ignore_ascii_case(k) && val == want.to_string())
+            };
+            println!("picked audio {a} and subtitle {sub}");
+            if !has("AudioStreamIndex", a) || !has("SubtitleStreamIndex", sub) {
+                return Err("the server did not take the picked tracks".into());
+            }
+            let marked = |l: &[state::TrackOption], i: u32| l.iter().any(|t| t.on && t.index == i);
+            if !marked(&j.view.audio, a) || !marked(&j.view.subtitles, sub) {
+                return Err("the pickers do not mark the picked tracks".into());
+            }
+        }
+        j.started(0);
+        j.stopped(1_000);
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         Ok(())
+    }
+
+    fn track(index: u32, kind: &str, language: &str, forced: bool) -> livi_jellyfin::MediaTrack {
+        livi_jellyfin::MediaTrack {
+            index,
+            kind: kind.into(),
+            language: Some(language.into()),
+            is_forced: forced,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn remembered_languages_pick_the_tracks_of_the_next_video() {
+        let tracks = [
+            track(1, "Audio", "jpn", false),
+            track(2, "Audio", "eng", false),
+            track(3, "Subtitle", "eng", true),
+            track(4, "Subtitle", "eng", false),
+            track(5, "Subtitle", "ita", false),
+        ];
+        let p = |audio: Option<&str>, subtitles: Option<&str>| Prefs {
+            audio: audio.map(Into::into),
+            subtitles: subtitles.map(Into::into),
+        };
+        let pick = |prefs: Prefs| {
+            let t = preferred(&tracks, &prefs);
+            (t.audio, t.subtitle)
+        };
+        assert_eq!(
+            pick(p(None, None)),
+            (None, None),
+            "server's audio, no subtitles"
+        );
+        assert_eq!(pick(p(Some("ENG"), None)), (Some(2), None));
+        assert_eq!(
+            pick(p(Some("jpn"), Some("eng"))),
+            (Some(1), Some(4)),
+            "full subtitles over forced"
+        );
+        assert_eq!(
+            pick(p(Some("fra"), Some("deu"))),
+            (None, None),
+            "missing languages fall back"
+        );
+        let forced_only = [track(7, "Subtitle", "eng", true)];
+        assert_eq!(
+            preferred(&forced_only, &p(None, Some("eng"))).subtitle,
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn a_choice_marks_the_tracks_and_is_remembered() {
+        let dir = std::env::temp_dir().join(format!("livi-jf-pick-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut j = Jelly::load(&dir);
+        assert!(!j.choose(Some(1), None), "nothing plays");
+        j.session = Some(Session {
+            item: "film".into(),
+            play_session: "ps".into(),
+            reported_ms: 0,
+            tracks: vec![
+                track(1, "Audio", "jpn", false),
+                track(2, "Audio", "eng", false),
+                track(4, "Subtitle", "eng", false),
+            ],
+            chosen: livi_jellyfin::Tracks {
+                audio: Some(1),
+                subtitle: None,
+            },
+        });
+        j.show_tracks();
+        assert_eq!(j.view.audio.len(), 2);
+        assert!(j.view.audio[0].on && !j.view.audio[1].on);
+        assert_eq!(j.view.subtitles.len(), 1);
+        assert!(!j.view.subtitles[0].on);
+        assert!(j.choose(Some(2), Some(4)));
+        assert_eq!(
+            j.pick,
+            Some((
+                "film".into(),
+                livi_jellyfin::Tracks {
+                    audio: Some(2),
+                    subtitle: Some(4)
+                }
+            ))
+        );
+        let again = Jelly::load(&dir);
+        assert_eq!(again.stored.prefs.audio.as_deref(), Some("eng"));
+        assert_eq!(again.stored.prefs.subtitles.as_deref(), Some("eng"));
+        j.choose(Some(2), None);
+        assert_eq!(
+            Jelly::load(&dir).stored.prefs.subtitles,
+            None,
+            "off is remembered"
+        );
+        j.stopped(0);
+        assert!(j.view.audio.is_empty() && j.view.subtitles.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -864,6 +1114,7 @@ mod tests {
             user_id: "u".into(),
             user_name: "Mattia".into(),
             token: "t0ken".into(),
+            prefs: Prefs::default(),
         };
         j.stored.save(&j.file);
         let mode = std::fs::metadata(dir.join(FILE))

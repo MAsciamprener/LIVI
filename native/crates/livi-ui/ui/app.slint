@@ -12,7 +12,7 @@ import { Nav, Page, PhoneState, TabData } from "nav.slint";
 import { MediaPage, MediaSource, MediaText, Press, DabState, StationData, SourceData } from "media.slint";
 import { SpectrumState } from "media_parts.slint";
 import { ProjectionPage, TouchPhase } from "projection.slint";
-import { VideoControls, VideoHeld } from "video_controls.slint";
+import { VideoControls, VideoHeld, TrackChoice } from "video_controls.slint";
 import { SettingsView, SettingsState, ScreenKind, RowData, RowKind, PickData, KnobData, WheelData } from "settings/view.slint";
 import { Band, Dashboard, DashState, GaugeData, CapData, TrailData, LabelData, LaneData, LaneArrowData, LampData } from "dashboard.slint";
 import { LevelOverlay, PhoneOverlay, OverlayState } from "overlays.slint";
@@ -21,7 +21,7 @@ import { TouchCalibration, TouchCalibrationState } from "touch_calibration.slint
 import { Keyboard, KeyboardMode, KeyKind, KeyData, KeyRow } from "keyboard.slint";
 import { InteractionPage, InteractionState, InteractionChoice } from "interaction.slint";
 
-export { Theme, Ui, Focus, FocusZone, Page, PhoneState, TabData, TouchPhase, SpectrumState, SettingsState, ScreenKind, RowData, RowKind, PickData, KnobData, WheelData, MediaSource, MediaText, Press, DabState, StationData, SourceData, Band, DashState, GaugeData, CapData, TrailData, LabelData, LaneData, LaneArrowData, LampData, OverlayState, MaskData, ViewArea, TouchCalibrationState, Keyboard, KeyboardMode, KeyKind, KeyData, KeyRow, InteractionState, InteractionChoice }
+export { TrackChoice, Theme, Ui, Focus, FocusZone, Page, PhoneState, TabData, TouchPhase, SpectrumState, SettingsState, ScreenKind, RowData, RowKind, PickData, KnobData, WheelData, MediaSource, MediaText, Press, DabState, StationData, SourceData, Band, DashState, GaugeData, CapData, TrailData, LabelData, LaneData, LaneArrowData, LampData, OverlayState, MaskData, ViewArea, TouchCalibrationState, Keyboard, KeyboardMode, KeyKind, KeyData, KeyRow, InteractionState, InteractionChoice }
 
 export component AppWindow inherits Window {
     in-out property <Page> page: Page.media;
@@ -40,6 +40,8 @@ export component AppWindow inherits Window {
     in property <float> video-total-ms;
     in property <bool> mirrored;
     in property <bool> local-video;
+    in property <[TrackChoice]> video-audio;
+    in property <[TrackChoice]> video-subtitles;
     in property <bool> held;
     in-out property <bool> mirror-shown: true;
     in-out property <int> mirror-idle;
@@ -64,6 +66,8 @@ export component AppWindow inherits Window {
     callback video-play-pause();
     callback video-seek(float);
     callback video-close();
+    callback video-audio-pick(int);
+    callback video-subtitle-pick(int);
     callback mirror-leave();
     callback play-pause();
     callback prev();
@@ -209,6 +213,12 @@ export component AppWindow inherits Window {
                     play-pause => { root.video-play-pause(); }
                     seek(f) => { root.video-seek(f); }
                     close => { root.video-close(); }
+                    audio-tracks: root.video-audio;
+                    subtitle-tracks: root.video-subtitles;
+                    audio-title: MediaText.audio-tracks;
+                    subtitles-title: MediaText.subtitles;
+                    pick-audio(i) => { root.video-audio-pick(i); }
+                    pick-subtitle(i) => { root.video-subtitle-pick(i); }
                 }
             }
             if root.page == Page.media && !root.local-video: MediaPage {

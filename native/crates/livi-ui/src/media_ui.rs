@@ -789,6 +789,9 @@ pub fn set_texts(ui: &AppWindow, tr: impl Fn(&str, &str) -> String) {
     t.set_no_fm_stations(tr("media.noFmStations", "No stations yet").into());
     t.set_no_artwork(tr("media.noArtwork", "No Artwork").into());
     t.set_no_files(tr("media.noFiles", "No music here").into());
+    t.set_audio_tracks(tr("media.audioTracks", "Audio").into());
+    t.set_subtitles(tr("media.subtitles", "Subtitles").into());
+    t.set_subtitles_off(tr("media.subtitlesOff", "Off").into());
     render_sources(ui);
 }
 

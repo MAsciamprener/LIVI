@@ -202,6 +202,12 @@ pub enum Action {
         password: Secret,
     },
     JellyfinSignOut,
+    /// The tracks to play the current Jellyfin video with, by the server's
+    /// index: no audio means the server's choice, no subtitle means off.
+    JellyfinTracks {
+        audio: Option<u32>,
+        subtitle: Option<u32>,
+    },
     FmFavorite {
         khz: u32,
         favorite: bool,

@@ -1,0 +1,94 @@
+{
+  "config": {
+    "language": "en",
+    "sourceDab": false,
+    "sourceFm": false,
+    "sourceCd": false,
+    "sourceUsb": false,
+    "sourceLocal": false,
+    "jellyfinServer": "https://jellyfin.example",
+    "jellyfinUser": "driver"
+  },
+  "sessions": {
+    "active": null,
+    "position": 0
+  },
+  "nowPlaying": {},
+  "jellyfin": {
+    "signedIn": true,
+    "server": "https://jellyfin.example",
+    "user": "driver",
+    "busy": false,
+    "audio": [
+      {
+        "index": 1,
+        "label": "Japanese - AAC - Stereo - Default",
+        "on": true
+      },
+      {
+        "index": 2,
+        "label": "English - Dolby Digital - 5.1",
+        "on": false
+      }
+    ],
+    "subtitles": [
+      {
+        "index": 3,
+        "label": "English - Forced - SUBRIP",
+        "on": false
+      },
+      {
+        "index": 4,
+        "label": "English - SUBRIP",
+        "on": true
+      },
+      {
+        "index": 5,
+        "label": "Italian - SUBRIP - External",
+        "on": false
+      }
+    ]
+  },
+  "files": {
+    "active": true,
+    "playing": true,
+    "file": "jellyfin:/lib/show/season1/@ep2",
+    "track": 2,
+    "tracks": 8,
+    "title": "S1E2 · The Long Drive",
+    "artist": "Road Show",
+    "elapsedMs": 754000,
+    "durationMs": 2580000,
+    "folder": {
+      "path": "jellyfin:/lib/show/season1",
+      "name": "Season 1",
+      "parent": "jellyfin:/lib/show",
+      "entries": [
+        {
+          "name": "S1E1 · Pilot",
+          "path": "jellyfin:/lib/show/season1/@ep1",
+          "folder": false,
+          "video": true
+        },
+        {
+          "name": "S1E2 · The Long Drive",
+          "path": "jellyfin:/lib/show/season1/@ep2",
+          "folder": false,
+          "video": true
+        },
+        {
+          "name": "S1E3 · Detour",
+          "path": "jellyfin:/lib/show/season1/@ep3",
+          "folder": false,
+          "video": true
+        }
+      ]
+    },
+    "video": true
+  },
+  "videoPlayback": {
+    "playing": true,
+    "positionMs": 754000,
+    "durationMs": 2580000
+  }
+}

@@ -46,9 +46,16 @@ pub enum FilesAsk {
     Seek(u32),
     Shuffle,
     Repeat,
-    Duck { level: f64, ramp_ms: u32 },
+    Duck {
+        level: f64,
+        ramp_ms: u32,
+    },
     JellyfinSignIn(Secret),
     JellyfinSignOut,
+    JellyfinTracks {
+        audio: Option<u32>,
+        subtitle: Option<u32>,
+    },
 }
 
 pub type FilesAsks = mpsc::UnboundedReceiver<FilesAsk>;
@@ -362,6 +369,15 @@ impl Player {
             .sign_in(&c.jellyfin_server, &c.jellyfin_user, &password.0)
             .await;
         self.show();
+    }
+
+    /// New tracks need a new stream from the server; it starts where the
+    /// old one was, and plays even if the old one was paused.
+    async fn tracks(&mut self, audio: Option<u32>, subtitle: Option<u32>, s: &State) {
+        if !self.on_jellyfin() || !self.jelly.choose(audio, subtitle) {
+            return;
+        }
+        self.start(s).await;
     }
 
     async fn sign_out(&mut self) {
@@ -788,6 +804,9 @@ pub async fn run(
                     FilesAsk::Duck { level, ramp_ms } => p.audio.duck(&p.gst, level, ramp_ms),
                     FilesAsk::JellyfinSignIn(password) => p.sign_in(password, &s).await,
                     FilesAsk::JellyfinSignOut => p.sign_out().await,
+                    FilesAsk::JellyfinTracks { audio, subtitle } => {
+                        p.tracks(audio, subtitle, &s).await;
+                    }
                 }
             }
             event = events.recv() => match event {

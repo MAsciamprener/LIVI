@@ -352,6 +352,9 @@ impl Core {
                 self.ask_files(FilesAsk::JellyfinSignIn(password))
             }
             Action::JellyfinSignOut => self.ask_files(FilesAsk::JellyfinSignOut),
+            Action::JellyfinTracks { audio, subtitle } => {
+                self.ask_files(FilesAsk::JellyfinTracks { audio, subtitle })
+            }
             Action::DabFavorite {
                 service_id,
                 favorite,

@@ -17,6 +17,65 @@ export component VideoHeld inherits Rectangle {
     }
 }
 
+/// One row of a track picker: an audio track, a subtitle track or "Off".
+export struct TrackChoice {
+    label: string,
+    on: bool,
+}
+
+/// A list of tracks to pick from, opened over the video.
+component TrackMenu inherits Rectangle {
+    in property <string> title;
+    in property <[TrackChoice]> choices;
+    in property <length> row-height: 52px;
+    callback picked(int);
+
+    background: #000000d9;
+    border-radius: 12px;
+    clip: true;
+
+    Text {
+        x: 20px;
+        y: 0;
+        height: root.row-height;
+        text: root.title;
+        color: #ffffffa6;
+        font-size: 16px;
+        vertical-alignment: center;
+    }
+    Flickable {
+        y: root.row-height;
+        height: parent.height - root.row-height;
+        content-height: root.choices.length * root.row-height;
+        for c[i] in root.choices: Rectangle {
+            y: i * root.row-height;
+            height: root.row-height;
+            background: touch.pressed ? #ffffff26 : transparent;
+            Image {
+                x: 16px;
+                width: 24px;
+                height: 24px;
+                source: @image-url("icons/Check.svg");
+                colorize: Theme.primary;
+                visible: c.on;
+            }
+            Text {
+                x: 52px;
+                width: parent.width - 68px;
+                text: c.label;
+                color: c.on ? #ffffff : #ffffffd9;
+                font-size: 18px;
+                font-weight: c.on ? 600 : 400;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            touch := TouchArea {
+                clicked => { root.picked(i); }
+            }
+        }
+    }
+}
+
 export component VideoControls inherits Rectangle {
     in property <bool> playing;
     in property <float> elapsed-ms;
@@ -25,9 +84,18 @@ export component VideoControls inherits Rectangle {
     in property <bool> mirrored;
     in-out property <bool> shown: true;
     in-out property <int> idle;
+    in property <[TrackChoice]> audio-tracks;
+    in property <[TrackChoice]> subtitle-tracks;
+    in property <string> audio-title: "Audio";
+    in property <string> subtitles-title: "Subtitles";
     callback play-pause();
     callback seek(float);
     callback close();
+    callback pick-audio(int);
+    callback pick-subtitle(int);
+
+    /// 0: no picker open, 1: audio, 2: subtitles.
+    property <int> menu;
 
     property <length> unit: min(root.width, root.height);
     property <length> margin: round(root.unit * 0.05 / 1px) * 1px;
@@ -45,7 +113,7 @@ export component VideoControls inherits Rectangle {
 
     Timer {
         interval: 250ms;
-        running: root.shown && (root.playing || root.mirrored);
+        running: root.shown && root.menu == 0 && (root.playing || root.mirrored);
         triggered => {
             root.idle += 1;
             if (root.idle >= 16) {
@@ -57,7 +125,12 @@ export component VideoControls inherits Rectangle {
     TouchArea {
         enabled: root.shown;
         clicked => {
-            root.shown = false;
+            if (root.menu != 0) {
+                root.menu = 0;
+                root.wake();
+            } else {
+                root.shown = false;
+            }
         }
     }
 
@@ -84,6 +157,33 @@ export component VideoControls inherits Rectangle {
             icon-size: round(root.small * 0.46 / 1px) * 1px;
             icon: @image-url("icons/Close.svg");
             clicked => { root.close(); }
+        }
+
+        if root.subtitle-tracks.length > 1: RoundButton {
+            x: parent.width - root.margin - self.width;
+            y: root.margin;
+            enabled: root.shown;
+            size: root.small;
+            icon-size: round(root.small * 0.46 / 1px) * 1px;
+            icon: @image-url("icons/SubtitlesOutlined.svg");
+            clicked => {
+                root.wake();
+                root.menu = root.menu == 2 ? 0 : 2;
+            }
+        }
+
+        if root.audio-tracks.length > 1: RoundButton {
+            x: parent.width - root.margin - self.width
+                - (root.subtitle-tracks.length > 1 ? root.small + root.margin / 2 : 0);
+            y: root.margin;
+            enabled: root.shown;
+            size: root.small;
+            icon-size: round(root.small * 0.46 / 1px) * 1px;
+            icon: @image-url("icons/RecordVoiceOverOutlined.svg");
+            clicked => {
+                root.wake();
+                root.menu = root.menu == 1 ? 0 : 1;
+            }
         }
 
         RoundButton {
@@ -113,6 +213,25 @@ export component VideoControls inherits Rectangle {
                 root.wake();
                 root.seek(f);
             }
+        }
+    }
+
+    if root.shown && root.menu != 0: TrackMenu {
+        property <[TrackChoice]> list: root.menu == 1 ? root.audio-tracks : root.subtitle-tracks;
+        width: min(460px, max(280px, root.width * 0.45));
+        x: root.width - root.margin - self.width;
+        y: root.margin * 1.5 + root.small;
+        height: min(root.height - self.y - root.margin, (self.list.length + 1) * self.row-height);
+        title: root.menu == 1 ? root.audio-title : root.subtitles-title;
+        choices: self.list;
+        picked(i) => {
+            if (root.menu == 1) {
+                root.pick-audio(i);
+            } else {
+                root.pick-subtitle(i);
+            }
+            root.menu = 0;
+            root.wake();
         }
     }
 

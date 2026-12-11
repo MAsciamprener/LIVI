@@ -432,7 +432,10 @@
     "hideStation": "Sender ausblenden",
     "showStation": "Sender einblenden",
     "noArtwork": "Kein Cover",
-    "noFiles": "Keine Musik hier"
+    "noFiles": "Keine Musik hier",
+    "audioTracks": "Audio",
+    "subtitles": "Untertitel",
+    "subtitlesOff": "Aus"
   },
   "camera": {
     "noCamera": "Keine Kamera gefunden"

@@ -4,11 +4,76 @@
 
 use livi_core_client::Client;
 use livi_core_proto::message::{Action, MediaControl};
-use livi_core_proto::state::VideoPlayback;
-use livi_ui_model::media::Pressed;
-use slint::ComponentHandle;
+use std::cell::RefCell;
+use std::rc::Rc;
 
-use crate::{AppWindow, Page, PhoneState};
+use livi_core_proto::state::{Jellyfin, TrackOption, VideoPlayback};
+use livi_ui_model::media::Pressed;
+use slint::{ComponentHandle, ModelRc, VecModel};
+
+use crate::{AppWindow, MediaText, Page, PhoneState, TrackChoice};
+
+thread_local! {
+    /// The playing Jellyfin video's tracks, to turn a picked row into an index.
+    static TRACKS: RefCell<(Vec<TrackOption>, Vec<TrackOption>)> =
+        const { RefCell::new((Vec::new(), Vec::new())) };
+}
+
+fn rows(list: impl IntoIterator<Item = TrackChoice>) -> ModelRc<TrackChoice> {
+    ModelRc::from(Rc::new(VecModel::from(
+        list.into_iter().collect::<Vec<_>>(),
+    )))
+}
+
+fn choice(t: &TrackOption) -> TrackChoice {
+    TrackChoice {
+        label: t.label.as_str().into(),
+        on: t.on,
+    }
+}
+
+/// The audio and subtitle pickers over a playing Jellyfin video; subtitles
+/// start with an "Off" row, so subtitle row `i` is track `i - 1`.
+pub fn tracks(ui: &AppWindow, j: &Jellyfin) {
+    let off = TrackChoice {
+        label: ui.global::<MediaText>().get_subtitles_off(),
+        on: !j.subtitles.iter().any(|t| t.on),
+    };
+    ui.set_video_audio(rows(j.audio.iter().map(choice)));
+    ui.set_video_subtitles(if j.subtitles.is_empty() {
+        rows([])
+    } else {
+        rows(std::iter::once(off).chain(j.subtitles.iter().map(choice)))
+    });
+    TRACKS.with_borrow_mut(|t| *t = (j.audio.clone(), j.subtitles.clone()));
+}
+
+fn on(list: &[TrackOption]) -> Option<u32> {
+    list.iter().find(|t| t.on).map(|t| t.index)
+}
+
+/// The action for a picked row: the other kind of track stays as it is.
+fn picked(audio: &[TrackOption], subtitles: &[TrackOption], row: Pick) -> Option<Action> {
+    let (audio, subtitle) = match row {
+        Pick::Audio(i) => (Some(audio.get(i)?.index), on(subtitles)),
+        Pick::Subtitle(0) => (on(audio), None),
+        Pick::Subtitle(i) => (on(audio), Some(subtitles.get(i - 1)?.index)),
+    };
+    Some(Action::JellyfinTracks { audio, subtitle })
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Pick {
+    Audio(usize),
+    Subtitle(usize),
+}
+
+fn pick(client: &Client, row: Pick) {
+    let action = TRACKS.with_borrow(|(a, s)| picked(a, s, row));
+    if let Some(action) = action {
+        client.act(action);
+    }
+}
 
 pub fn show(ui: &AppWindow, video: Option<VideoPlayback>) {
     if video.is_some() && !ui.get_video_shown() {
@@ -87,4 +152,56 @@ pub fn wire(ui: &AppWindow, client: &Client) {
         let c = client.clone();
         move || c.act(Action::VideoClose)
     });
+    ui.on_video_audio_pick({
+        let c = client.clone();
+        move |i| pick(&c, Pick::Audio(i.max(0) as usize))
+    });
+    ui.on_video_subtitle_pick({
+        let c = client.clone();
+        move |i| pick(&c, Pick::Subtitle(i.max(0) as usize))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opt(index: u32, on: bool) -> TrackOption {
+        TrackOption {
+            index,
+            label: format!("t{index}"),
+            on,
+        }
+    }
+
+    #[test]
+    fn a_picked_row_names_both_tracks() {
+        let audio = [opt(1, false), opt(2, true)];
+        let subs = [opt(4, false), opt(5, true)];
+        let act = |row| picked(&audio, &subs, row);
+        assert_eq!(
+            act(Pick::Audio(0)),
+            Some(Action::JellyfinTracks {
+                audio: Some(1),
+                subtitle: Some(5)
+            })
+        );
+        assert_eq!(
+            act(Pick::Subtitle(0)),
+            Some(Action::JellyfinTracks {
+                audio: Some(2),
+                subtitle: None
+            }),
+            "row 0 is Off"
+        );
+        assert_eq!(
+            act(Pick::Subtitle(1)),
+            Some(Action::JellyfinTracks {
+                audio: Some(2),
+                subtitle: Some(4)
+            })
+        );
+        assert_eq!(act(Pick::Subtitle(3)), None, "a stale row sends nothing");
+        assert_eq!(act(Pick::Audio(9)), None);
+    }
 }
