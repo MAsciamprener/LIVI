@@ -533,6 +533,9 @@ fn collect_elements(state: &mut LiviState, screen_idx: usize) -> Vec<LiviElement
     }
 
     let _ = (sh, TITLEBAR_H);
+    if let Some(osk) = crate::osk::element(state, screen_idx) {
+        elements.insert(0, osk);
+    }
     elements
 }
 

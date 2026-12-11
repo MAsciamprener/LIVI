@@ -69,6 +69,9 @@ pub struct TopLevel {
     pub tier_h: f64,
     pub position: Point<i32, Logical>,
     pub clear: bool,
+    /// An outside app asked for full screen: it fills the screen above the
+    /// on-screen keyboard.
+    pub fill: bool,
 }
 
 pub struct Screen {
@@ -137,6 +140,7 @@ pub struct LiviState {
     pub host: HostState,
     pub drm: Option<crate::drm::DrmState>,
     pub fingers: crate::projection::Fingers,
+    pub osk: crate::osk::Osk,
 
     pub ctrl_client: Option<std::os::unix::net::UnixStream>,
     pub ctrl_buf: String,
@@ -271,6 +275,7 @@ impl LiviState {
             host: HostState::new(),
             drm: None,
             fingers: Default::default(),
+            osk: Default::default(),
             ctrl_client: None,
             ctrl_buf: String::new(),
             ctrl_out: Vec::new(),

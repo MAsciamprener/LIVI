@@ -145,6 +145,9 @@ pub fn pointer_motion(state: &mut LiviState, time: u32) {
 }
 
 pub fn pointer_button(state: &mut LiviState, time: u32, button: u32, pressed: bool) {
+    if crate::osk::click(state, pressed, time) {
+        return;
+    }
     let (lx, ly) = state.host.pointer_pos;
     let (deco_screen, hit) = deco_hit_test(state, lx, ly);
     if let Some(screen_idx) = deco_screen {
@@ -179,7 +182,24 @@ pub fn pointer_button(state: &mut LiviState, time: u32, button: u32, pressed: bo
         pointer.frame(state);
     }
     if pressed && let Some((surface, _)) = surface_at(state, lx, ly) {
-        focus_surface(state, &surface);
+        focus_window_of(state, &surface);
+    }
+}
+
+/// Give the keyboard to the window a tap or click landed in.
+fn focus_window_of(state: &mut LiviState, surface: &WlSurface) {
+    let mut root = surface.clone();
+    while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+        root = parent;
+    }
+    let is_window = state
+        .toplevels
+        .iter()
+        .any(|t| t.toplevel.wl_surface() == &root && matches!(t.kind, Kind::Ui | Kind::Dialog));
+    let current = state.seat.get_keyboard().and_then(|k| k.current_focus());
+    if is_window && current.as_ref() != Some(&root) {
+        focus_surface(state, &root);
+        crate::osk::fit(state);
     }
 }
 
@@ -229,6 +249,9 @@ pub fn pointer_axis(state: &mut LiviState, time: u32, horizontal: f64, vertical:
 }
 
 pub fn touch_down(state: &mut LiviState, time: u32, id: u32, lx: f64, ly: f64, _screen_idx: usize) {
+    if crate::osk::touch_down(state, id, lx, ly, time) {
+        return;
+    }
     if crate::projection::claim(state, id, lx, ly) {
         state.host.touch_positions.push((id, lx, ly));
         return;
@@ -245,6 +268,7 @@ pub fn touch_down(state: &mut LiviState, time: u32, id: u32, lx: f64, ly: f64, _
     let Some((surface, origin)) = under else {
         return;
     };
+    focus_window_of(state, &surface);
     if let Some(touch) = state.seat.get_touch() {
         touch.down(
             state,
@@ -262,6 +286,9 @@ pub fn touch_down(state: &mut LiviState, time: u32, id: u32, lx: f64, ly: f64, _
 }
 
 pub fn touch_motion(state: &mut LiviState, time: u32, id: u32, wx: f64, wy: f64) {
+    if crate::osk::owns(state, id) {
+        return;
+    }
     let screen_x = state
         .host
         .touch_positions
@@ -308,6 +335,9 @@ pub fn touch_motion(state: &mut LiviState, time: u32, id: u32, wx: f64, wy: f64)
 
 pub fn touch_up(state: &mut LiviState, time: u32, id: u32) {
     log::debug!("touch up   id={id}");
+    if crate::osk::touch_up(state, id) {
+        return;
+    }
     state.host.touch_positions.retain(|(tid, _, _)| *tid != id);
     if crate::projection::lifted(state, id) {
         return;
@@ -326,6 +356,7 @@ pub fn touch_up(state: &mut LiviState, time: u32, id: u32) {
 }
 
 pub fn touch_cancel(state: &mut LiviState) {
+    crate::osk::cancel(state);
     state.host.touch_positions.clear();
     crate::projection::cancel(state);
     if let Some(touch) = state.seat.get_touch() {

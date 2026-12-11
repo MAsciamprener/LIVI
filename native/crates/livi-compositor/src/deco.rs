@@ -102,14 +102,23 @@ pub fn draw_button(sym: BtnSym) -> MemoryRenderBuffer {
     to_buffer(&pm)
 }
 
-fn load_font() -> Option<FontVec> {
+pub(crate) fn load_font() -> Option<FontVec> {
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
+    // fontdb's generic sans-serif means Arial, which Linux rarely has.
     let query = fontdb::Query {
-        families: &[fontdb::Family::SansSerif],
+        families: &[
+            fontdb::Family::SansSerif,
+            fontdb::Family::Name("DejaVu Sans"),
+            fontdb::Family::Name("Liberation Sans"),
+            fontdb::Family::Name("Noto Sans"),
+            fontdb::Family::Name("Droid Sans"),
+        ],
         ..Default::default()
     };
-    let id = db.query(&query)?;
+    let id = db
+        .query(&query)
+        .or_else(|| db.faces().next().map(|f| f.id))?;
     let (source, index) = db.face_source(id)?;
     let data = match source {
         fontdb::Source::Binary(data) => data.as_ref().as_ref().to_vec(),

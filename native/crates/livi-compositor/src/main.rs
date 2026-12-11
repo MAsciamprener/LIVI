@@ -9,6 +9,7 @@ mod drm;
 mod host;
 mod input;
 mod layout;
+mod osk;
 mod projection;
 mod render;
 mod shell;

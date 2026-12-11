@@ -167,7 +167,10 @@ fn classify_on_initial_commit(state: &mut LiviState, idx: usize) {
         state.screens[screen_idx].role
     );
     if is_dialog {
-        center_dialog(state, idx);
+        // An outside app comes up in front, so it gets the keyboard.
+        let surface = state.toplevels[idx].toplevel.wl_surface().clone();
+        crate::input::focus_surface(state, &surface);
+        crate::osk::fit(state);
     } else {
         crate::layout::apply_ui_layout(state, screen_idx);
     }
@@ -238,12 +241,17 @@ impl LiviState {
     }
 }
 
-fn center_dialog(state: &mut LiviState, idx: usize) {
+pub(crate) fn center_dialog(state: &mut LiviState, idx: usize) {
+    let room = crate::osk::room(state, idx);
     let s = &state.screens[state.toplevels[idx].screen_idx];
+    if state.toplevels[idx].fill {
+        state.toplevels[idx].position = Point::from((s.x, 0));
+        return;
+    }
     let (w, h) = crate::render::surface_size(state.toplevels[idx].toplevel.wl_surface());
     if w > 0 && h > 0 {
         let x = (s.x + (s.width - w) / 2).max(s.x);
-        let y = ((s.height - h) / 2).max(0);
+        let y = ((room - h) / 2).max(0);
         state.toplevels[idx].position = Point::from((x, y));
     }
 }
@@ -273,6 +281,7 @@ impl XdgShellHandler for LiviState {
             tier_h: 0.0,
             position: Point::from((0, 0)),
             clear: false,
+            fill: false,
         });
     }
 
@@ -321,6 +330,10 @@ impl XdgShellHandler for LiviState {
         if had_focus && let Some(ui) = main_ui_surface(self) {
             crate::input::focus_surface(self, &ui);
         }
+        if was == Kind::Dialog {
+            crate::osk::app_gone(self);
+            crate::osk::fit(self);
+        }
         crate::host::damage_all(self);
     }
 
@@ -348,6 +361,22 @@ impl XdgShellHandler for LiviState {
         surface: ToplevelSurface,
         _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
     ) {
+        if let Some(idx) = self
+            .toplevels
+            .iter()
+            .position(|t| t.toplevel == surface && matches!(t.kind, Kind::Dialog | Kind::Pending))
+        {
+            log::info!("outside app asks for full screen");
+            self.toplevels[idx].fill = true;
+            if self.toplevels[idx].kind == Kind::Dialog {
+                crate::osk::fit(self);
+            } else {
+                surface.with_pending_state(|st| {
+                    st.states.set(XdgState::Fullscreen);
+                });
+            }
+            return;
+        }
         let Some(idx) = self
             .toplevels
             .iter()
@@ -371,6 +400,22 @@ impl XdgShellHandler for LiviState {
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        if let Some(idx) = self
+            .toplevels
+            .iter()
+            .position(|t| t.toplevel == surface && matches!(t.kind, Kind::Dialog | Kind::Pending))
+        {
+            self.toplevels[idx].fill = false;
+            surface.with_pending_state(|st| {
+                st.states.unset(XdgState::Fullscreen);
+                st.size = None;
+            });
+            if surface.is_initial_configure_sent() {
+                surface.send_pending_configure();
+            }
+            crate::osk::fit(self);
+            return;
+        }
         let Some(idx) = self
             .toplevels
             .iter()
