@@ -45,12 +45,12 @@ impl Client {
         let res = req
             .send()
             .await
-            .map_err(|e| Error::Network(e.to_string()))?;
+            .map_err(|e| Error::network(&e.without_url()))?;
         match res.status() {
             s if s.is_success() => Ok(res
                 .bytes()
                 .await
-                .map_err(|e| Error::Network(e.to_string()))?
+                .map_err(|e| Error::network(&e.without_url()))?
                 .to_vec()),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Error::Unauthorized),
             s => Err(Error::Status(s.as_u16())),

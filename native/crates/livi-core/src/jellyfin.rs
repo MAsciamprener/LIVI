@@ -624,7 +624,7 @@ mod net {
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(20))
             .build()
-            .map_err(|e| Error::Network(e.to_string()))
+            .map_err(|e| Error::network(&e))
     }
 
     fn client(j: &mut Jelly, server: &str) -> std::result::Result<Client, Error> {

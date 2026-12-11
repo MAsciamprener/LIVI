@@ -57,6 +57,26 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    /// A network failure with its causes, since the outer error alone
+    /// ("error sending request") does not say whether DNS, the connection
+    /// or the certificate failed. Pass errors without their URL: a URL can
+    /// carry a token.
+    pub fn network(e: &(dyn std::error::Error + 'static)) -> Self {
+        let mut why = e.to_string();
+        let mut next = e.source();
+        while let Some(cause) = next {
+            let text = cause.to_string();
+            if !why.contains(&text) {
+                why.push_str(": ");
+                why.push_str(&text);
+            }
+            next = cause.source();
+        }
+        Error::Network(why)
+    }
+}
+
 /// The server's base address. A reverse-proxy sub-path such as
 /// `https://example.com/jellyfin` is kept, so endpoints join below it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -899,5 +919,32 @@ mod tests {
         assert_eq!(s.user.name, "car");
         assert_eq!(s.access_token, "tok");
         assert!(matches!(parse::<SignedIn>(b"{}"), Err(Error::Parse(_))));
+    }
+
+    #[test]
+    fn a_network_error_names_its_cause() {
+        #[derive(Debug)]
+        struct Layer(&'static str, Option<Box<Layer>>);
+        impl fmt::Display for Layer {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        impl std::error::Error for Layer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                self.1.as_deref().map(|l| l as _)
+            }
+        }
+        let e = Layer(
+            "error sending request",
+            Some(Box::new(Layer(
+                "client error (Connect)",
+                Some(Box::new(Layer("dns error", None))),
+            ))),
+        );
+        assert_eq!(
+            Error::network(&e).to_string(),
+            "network error: error sending request: client error (Connect): dns error"
+        );
     }
 }
