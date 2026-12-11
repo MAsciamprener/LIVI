@@ -11,7 +11,7 @@ use serde_json::json;
 use url::Url;
 
 use crate::{
-    Auth, Device, Error, Items, PlaybackInfo, Profile, PublicInfo, Server, SignedIn, Stream,
+    Auth, Device, Error, Item, Items, PlaybackInfo, Profile, PublicInfo, Server, SignedIn, Stream,
     Tracks, ms_to_ticks, parse,
 };
 
@@ -113,6 +113,19 @@ impl Client {
         .await
     }
 
+    pub async fn item(&self, auth: &Auth, item_id: &str) -> Result<Item, Error> {
+        self.get(self.server.item(item_id, &auth.user_id), auth)
+            .await
+    }
+
+    /// Revokes the token on the server. Call before forgetting it.
+    pub async fn sign_out(&self, auth: &Auth) -> Result<(), Error> {
+        let header = auth.device.header(Some(&auth.token));
+        self.send(Method::POST, self.server.logout(), header, None)
+            .await
+            .map(drop)
+    }
+
     pub async fn resume(&self, auth: &Auth, limit: u32) -> Result<Items, Error> {
         self.get(self.server.resume(&auth.user_id, limit), auth)
             .await
@@ -131,7 +144,7 @@ impl Client {
         tracks: Tracks,
     ) -> Result<Stream, Error> {
         let header = auth.device.header(Some(&auth.token));
-        let body = profile.playback_request(&auth.user_id, start_ms, tracks);
+        let body = profile.playback_request(&auth.user_id, item_id, start_ms, tracks);
         let answer = self
             .send(
                 Method::POST,

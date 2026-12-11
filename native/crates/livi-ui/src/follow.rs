@@ -123,7 +123,7 @@ impl Follow {
             self.files = Some(state.files.clone());
             out.push(Update::Files(Box::new(state.files.clone())));
         }
-        if hit("library") || hit("config") || hit("dab") || hit("line") {
+        if hit("library") || hit("config") || hit("dab") || hit("line") || hit("jellyfin") {
             let now = sources(state);
             if self.sources.as_ref() != Some(&now) {
                 self.sources = Some(now.clone());

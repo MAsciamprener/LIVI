@@ -170,6 +170,8 @@ pub enum Screen {
         min_len: Option<usize>,
         max_len: Option<usize>,
         url: bool,
+        /// Typed as dots: a password.
+        secret: bool,
     },
     Color {
         title: String,
@@ -577,6 +579,7 @@ impl Settings {
                 min_len: *min_len,
                 max_len: *max_len,
                 url: *url,
+                secret: node.path == custom::jellyfin::PASSWORD,
             },
             Kind::Color => {
                 let set = raw.as_str().filter(|s| !s.trim().is_empty());
@@ -736,6 +739,9 @@ impl Settings {
         let node = self.node(stack)?;
         if node.path == custom::eq::NAME {
             return custom::eq::rename(state, text);
+        }
+        if node.path == custom::jellyfin::PASSWORD {
+            return custom::jellyfin::sign_in(text);
         }
         match &node.kind {
             Kind::Text {

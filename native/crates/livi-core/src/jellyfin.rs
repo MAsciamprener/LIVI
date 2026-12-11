@@ -1,0 +1,909 @@
+// SPDX-FileCopyrightText: 2026 MAsciamprener
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Additional terms: see NOTICE
+
+//! Jellyfin as a branch of the file player. Its folders and videos are
+//! addressed by `jellyfin:` paths, so they travel through `FilesOpen` and
+//! `FilesPlay`, the folder list and the video plane like files on a disk,
+//! and a video waits for park like any other.
+//!
+//! - `jellyfin:` is the top: Continue Watching and the user's libraries.
+//! - `jellyfin:/<id>/<id>` is a folder, as the trail of ids from the top, so
+//!   its parent is the trail without its last id.
+//! - `jellyfin:/<id>/<id>/@<id>` is a video inside that folder.
+//!
+//! The account (server, user and token, never the password) is kept in its
+//! own private file, not in the config, which every client can read.
+
+use std::path::{Path, PathBuf};
+
+use livi_core_proto::state::{self, Entry, Folder, JELLYFIN_ROOT};
+use livi_output_proto::redact::redact;
+use serde::{Deserialize, Serialize};
+
+const FILE: &str = "jellyfin.json";
+const RESUME: &str = "resume";
+const RESUME_NAME: &str = "Continue Watching";
+const ITEM: char = '@';
+/// Libraries with nothing the Pi plays.
+const NOT_VIDEO: [&str; 5] = ["music", "books", "photos", "livetv", "playlists"];
+pub const PROGRESS_EVERY_MS: u32 = 10_000;
+
+/// Where a `jellyfin:` path points.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Spot {
+    Top,
+    Folder(Vec<String>),
+    Item { trail: Vec<String>, id: String },
+}
+
+fn id_like(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+pub fn spot(path: &str) -> Option<Spot> {
+    let rest = path.strip_prefix(JELLYFIN_ROOT)?;
+    if rest.is_empty() || rest == "/" {
+        return Some(Spot::Top);
+    }
+    let mut trail: Vec<String> = rest
+        .strip_prefix('/')?
+        .split('/')
+        .map(str::to_owned)
+        .collect();
+    let last = trail.pop()?;
+    if !trail.iter().all(|p| id_like(p)) {
+        return None;
+    }
+    match last.strip_prefix(ITEM) {
+        Some(id) if id_like(id) && !trail.is_empty() => Some(Spot::Item {
+            trail,
+            id: id.to_owned(),
+        }),
+        Some(_) => None,
+        None if id_like(&last) => {
+            trail.push(last);
+            Some(Spot::Folder(trail))
+        }
+        None => None,
+    }
+}
+
+pub fn folder_path(trail: &[String]) -> String {
+    let mut out = String::from(JELLYFIN_ROOT);
+    for id in trail {
+        out.push('/');
+        out.push_str(id);
+    }
+    out
+}
+
+pub fn item_path(trail: &[String], id: &str) -> String {
+    format!("{}/{ITEM}{id}", folder_path(trail))
+}
+
+fn parent_of(trail: &[String]) -> String {
+    folder_path(&trail[..trail.len().saturating_sub(1)])
+}
+
+/// One video in the play queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Video {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+    pub series: Option<String>,
+    pub duration_ms: u32,
+    pub resume_ms: u32,
+}
+
+fn clamp_ms(ms: u64) -> u32 {
+    u32::try_from(ms).unwrap_or(u32::MAX)
+}
+
+fn video(trail: &[String], item: &livi_jellyfin::Item) -> Video {
+    Video {
+        id: item.id.clone(),
+        path: item_path(trail, &item.id),
+        name: item.label(),
+        series: item.series_name.clone().filter(|s| !s.is_empty()),
+        duration_ms: item.duration_ms().map_or(0, clamp_ms),
+        resume_ms: clamp_ms(item.resume_ms()),
+    }
+}
+
+/// A Continue Watching line names the series too: it mixes several.
+fn resume_label(item: &livi_jellyfin::Item) -> String {
+    match item.series_name.as_deref().filter(|s| !s.is_empty()) {
+        Some(series) => format!("{series} \u{b7} {}", item.label()),
+        None => item.label(),
+    }
+}
+
+fn entries(trail: &[String], items: &[livi_jellyfin::Item]) -> Vec<Entry> {
+    let resume = trail.last().is_some_and(|l| l == RESUME);
+    items
+        .iter()
+        .filter(|i| i.is_folder || i.playable())
+        .map(|i| {
+            let mut down = trail.to_vec();
+            down.push(i.id.clone());
+            Entry {
+                name: if resume { resume_label(i) } else { i.label() },
+                path: if i.is_folder {
+                    folder_path(&down)
+                } else {
+                    item_path(trail, &i.id)
+                },
+                folder: i.is_folder,
+                video: !i.is_folder,
+            }
+        })
+        .collect()
+}
+
+fn top(views: &[livi_jellyfin::Item]) -> Folder {
+    let mut entries = vec![Entry {
+        name: RESUME_NAME.into(),
+        path: folder_path(&[RESUME.into()]),
+        folder: true,
+        video: false,
+    }];
+    entries.extend(
+        views
+            .iter()
+            .filter(|v| {
+                v.collection_type
+                    .as_deref()
+                    .is_none_or(|c| !NOT_VIDEO.contains(&c))
+            })
+            .map(|v| Entry {
+                name: v.name.clone(),
+                path: folder_path(std::slice::from_ref(&v.id)),
+                folder: true,
+                video: false,
+            }),
+    );
+    Folder {
+        path: JELLYFIN_ROOT.into(),
+        name: "Jellyfin".into(),
+        parent: None,
+        entries,
+    }
+}
+
+/// What is kept on disk. The device id outlives a sign-out, so the server
+/// keeps seeing one LIVI rather than a new device per sign-in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Stored {
+    device_id: String,
+    server: String,
+    user_id: String,
+    user_name: String,
+    token: String,
+}
+
+impl Stored {
+    fn load(file: &Path) -> Self {
+        std::fs::read(file)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, file: &Path) {
+        let Ok(text) = serde_json::to_vec_pretty(self) else {
+            return;
+        };
+        if let Err(e) = livi_base::fs::write_atomic(file, text, livi_base::fs::PRIVATE) {
+            eprintln!("[jellyfin] account not saved: {e}");
+        }
+    }
+
+    fn signed_in(&self) -> bool {
+        !self.server.is_empty() && !self.user_id.is_empty() && !self.token.is_empty()
+    }
+}
+
+fn new_device_id() -> String {
+    livi_crypto::random_bytes::<16>()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The playing video, for the server's resume points.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Session {
+    item: String,
+    play_session: String,
+    reported_ms: u32,
+}
+
+pub struct Jelly {
+    file: PathBuf,
+    stored: Stored,
+    session: Option<Session>,
+    name: String,
+    pub view: state::Jellyfin,
+    #[cfg(feature = "net")]
+    http: Option<reqwest::Client>,
+}
+
+pub type Result<T> = std::result::Result<T, String>;
+
+impl Jelly {
+    pub fn load(user_data: &Path) -> Self {
+        let file = user_data.join(FILE);
+        let mut stored = Stored::load(&file);
+        if stored.device_id.is_empty() {
+            stored.device_id = new_device_id();
+            stored.save(&file);
+        }
+        let mut j = Self {
+            file,
+            stored,
+            session: None,
+            name: String::new(),
+            view: state::Jellyfin::default(),
+            #[cfg(feature = "net")]
+            http: None,
+        };
+        j.settle(None);
+        j
+    }
+
+    fn settle(&mut self, error: Option<String>) {
+        self.view = state::Jellyfin {
+            signed_in: self.stored.signed_in(),
+            server: self.stored.server.clone(),
+            user: self.stored.user_name.clone(),
+            busy: false,
+            error: error.map(|e| redact(&e)),
+        };
+    }
+
+    /// How this LIVI shows in the server's dashboard: the car's name.
+    pub fn named(&mut self, name: &str) {
+        name.clone_into(&mut self.name);
+    }
+
+    pub fn signed_in(&self) -> bool {
+        self.stored.signed_in()
+    }
+
+    pub fn busy(&mut self) {
+        self.view.busy = true;
+        self.view.error = None;
+    }
+
+    fn device(&self) -> livi_jellyfin::Device {
+        let name = self.name.trim();
+        livi_jellyfin::Device {
+            client: "LIVI".into(),
+            name: if name.is_empty() { "LIVI" } else { name }.into(),
+            id: self.stored.device_id.clone(),
+            version: env!("CARGO_PKG_VERSION").into(),
+        }
+    }
+
+    fn auth(&self) -> livi_jellyfin::Auth {
+        livi_jellyfin::Auth {
+            device: self.device(),
+            user_id: self.stored.user_id.clone(),
+            user_name: self.stored.user_name.clone(),
+            token: self.stored.token.clone(),
+        }
+    }
+
+    fn forget(&mut self, why: Option<String>) {
+        self.stored.token.clear();
+        self.stored.user_id.clear();
+        self.session = None;
+        self.stored.save(&self.file);
+        self.settle(why);
+    }
+
+    /// Turns an answer into the player's error; a refused token signs out.
+    fn check<T>(&mut self, r: std::result::Result<T, livi_jellyfin::Error>) -> Result<T> {
+        match r {
+            Ok(v) => Ok(v),
+            Err(livi_jellyfin::Error::Unauthorized) => {
+                self.forget(Some("The server refused LIVI. Sign in again.".into()));
+                Err("not signed in".into())
+            }
+            Err(e) => {
+                let e = redact(&e.to_string());
+                self.view.error = Some(e.clone());
+                Err(e)
+            }
+        }
+    }
+
+    /// The folder at `path`, or the error to show.
+    pub async fn folder(&mut self, path: &str) -> Result<Folder> {
+        if !self.signed_in() {
+            return Err("not signed in".into());
+        }
+        let auth = self.auth();
+        match spot(path).ok_or("not a Jellyfin folder")? {
+            Spot::Top => {
+                let views = net::views(self, &auth).await;
+                let views = self.check(views)?;
+                self.view.error = None;
+                Ok(top(&views.items))
+            }
+            Spot::Folder(trail) => {
+                let items = self.list(&auth, &trail).await?;
+                let title = match trail.last().map(String::as_str) {
+                    Some(RESUME) => RESUME_NAME.to_owned(),
+                    Some(id) => net::item(self, &auth, id)
+                        .await
+                        .map(|i| i.name)
+                        .unwrap_or_default(),
+                    None => String::new(),
+                };
+                self.view.error = None;
+                Ok(Folder {
+                    path: folder_path(&trail),
+                    name: title,
+                    parent: Some(parent_of(&trail)),
+                    entries: entries(&trail, &items),
+                })
+            }
+            Spot::Item { .. } => Err("not a folder".into()),
+        }
+    }
+
+    async fn list(
+        &mut self,
+        auth: &livi_jellyfin::Auth,
+        trail: &[String],
+    ) -> Result<Vec<livi_jellyfin::Item>> {
+        let items = match trail.last().map(String::as_str) {
+            Some(RESUME) => net::resume(self, auth).await,
+            Some(id) => net::children(self, auth, id).await,
+            None => return Ok(Vec::new()),
+        };
+        self.check(items).map(|i| i.items)
+    }
+
+    /// The videos of the folder holding `path` and where `path` is among them.
+    pub async fn queue(&mut self, path: &str) -> Result<(Vec<Video>, usize)> {
+        let Some(Spot::Item { trail, id }) = spot(path) else {
+            return Err("not a Jellyfin video".into());
+        };
+        if !self.signed_in() {
+            return Err("not signed in".into());
+        }
+        let auth = self.auth();
+        let videos: Vec<Video> = self
+            .list(&auth, &trail)
+            .await?
+            .iter()
+            .filter(|i| i.playable())
+            .map(|i| video(&trail, i))
+            .collect();
+        if let Some(at) = videos.iter().position(|v| v.id == id) {
+            return Ok((videos, at));
+        }
+        let one = net::item(self, &auth, &id).await;
+        let one = self.check(one)?;
+        if !one.playable() {
+            return Err("not a video".into());
+        }
+        Ok((vec![video(&trail, &one)], 0))
+    }
+
+    /// The stream URL for `v`. It holds the token: never print it unmasked.
+    pub async fn stream(&mut self, v: &Video) -> Result<String> {
+        if !self.signed_in() {
+            return Err("not signed in".into());
+        }
+        let auth = self.auth();
+        let stream = net::playback(self, &auth, &v.id).await;
+        let stream = self.check(stream)?;
+        if !stream.token_in_url {
+            return Err("the server's stream needs a header LIVI cannot send".into());
+        }
+        self.view.error = None;
+        self.session = Some(Session {
+            item: v.id.clone(),
+            play_session: stream.play_session_id.clone(),
+            reported_ms: 0,
+        });
+        Ok(stream.url.to_string())
+    }
+
+    pub fn started(&mut self, at_ms: u32) {
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        s.reported_ms = at_ms;
+        let s = s.clone();
+        let auth = self.auth();
+        net::report(self, auth, s, at_ms, net::Report::Playing);
+    }
+
+    /// Every [`PROGRESS_EVERY_MS`] of playback, and on every pause.
+    pub fn progress(&mut self, at_ms: u32, paused: bool) {
+        let Some(s) = self.session.as_mut() else {
+            return;
+        };
+        if !paused && at_ms.abs_diff(s.reported_ms) < PROGRESS_EVERY_MS {
+            return;
+        }
+        s.reported_ms = at_ms;
+        let s = s.clone();
+        let auth = self.auth();
+        net::report(self, auth, s, at_ms, net::Report::Progress { paused });
+    }
+
+    pub fn stopped(&mut self, at_ms: u32) {
+        let Some(s) = self.session.take() else {
+            return;
+        };
+        let auth = self.auth();
+        net::report(self, auth, s, at_ms, net::Report::Stopped);
+    }
+
+    pub async fn sign_in(&mut self, server: &str, user: &str, password: &str) {
+        let device = self.device();
+        match net::sign_in(self, server, device, user, password).await {
+            Ok(auth) => {
+                self.stored.server = server.trim().to_owned();
+                self.stored.user_id = auth.user_id;
+                self.stored.user_name = auth.user_name;
+                self.stored.token = auth.token;
+                self.stored.save(&self.file);
+                println!("[jellyfin] signed in as {}", self.stored.user_name);
+                self.settle(None);
+            }
+            Err(e) => {
+                let e = match e {
+                    livi_jellyfin::Error::Unauthorized => "wrong user name or password".into(),
+                    e => e.to_string(),
+                };
+                eprintln!("[jellyfin] sign-in failed: {}", redact(&e));
+                self.settle(Some(e));
+            }
+        }
+    }
+
+    /// Revokes the token on the server where it can, then forgets it.
+    pub async fn sign_out(&mut self) {
+        if self.signed_in() {
+            let auth = self.auth();
+            if let Err(e) = net::sign_out(self, &auth).await {
+                eprintln!("[jellyfin] the server did not confirm the sign-out: {e}");
+            }
+        }
+        println!("[jellyfin] signed out");
+        self.forget(None);
+    }
+}
+
+#[cfg(feature = "net")]
+mod net {
+    use std::time::Duration;
+
+    use livi_jellyfin::client::Client;
+    use livi_jellyfin::{Auth, Device, Error, Item, Items, Profile, Server, Stream, Tracks};
+
+    use super::{Jelly, Session};
+
+    const PAGE: u32 = 500;
+    const RESUME_LIMIT: u32 = 50;
+
+    fn http(j: &Jelly) -> std::result::Result<reqwest::Client, Error> {
+        if let Some(h) = &j.http {
+            return Ok(h.clone());
+        }
+        crate::http::builder()
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(|e| Error::Network(e.to_string()))
+    }
+
+    fn client(j: &mut Jelly, server: &str) -> std::result::Result<Client, Error> {
+        let server = Server::parse(server)?;
+        let h = http(j)?;
+        j.http = Some(h.clone());
+        Ok(Client::new(h, server))
+    }
+
+    pub async fn sign_in(
+        j: &mut Jelly,
+        server: &str,
+        device: Device,
+        user: &str,
+        password: &str,
+    ) -> std::result::Result<Auth, Error> {
+        if user.trim().is_empty() {
+            return Err(Error::Parse("no user name set".into()));
+        }
+        client(j, server)?
+            .sign_in(device, user.trim(), password)
+            .await
+    }
+
+    pub async fn sign_out(j: &mut Jelly, auth: &Auth) -> std::result::Result<(), Error> {
+        let server = j.stored.server.clone();
+        client(j, &server)?.sign_out(auth).await
+    }
+
+    fn signed(j: &mut Jelly) -> std::result::Result<Client, Error> {
+        let server = j.stored.server.clone();
+        client(j, &server)
+    }
+
+    pub async fn views(j: &mut Jelly, auth: &Auth) -> std::result::Result<Items, Error> {
+        signed(j)?.views(auth).await
+    }
+
+    pub async fn children(
+        j: &mut Jelly,
+        auth: &Auth,
+        id: &str,
+    ) -> std::result::Result<Items, Error> {
+        signed(j)?.children(auth, id, 0, PAGE).await
+    }
+
+    pub async fn resume(j: &mut Jelly, auth: &Auth) -> std::result::Result<Items, Error> {
+        signed(j)?.resume(auth, RESUME_LIMIT).await
+    }
+
+    pub async fn item(j: &mut Jelly, auth: &Auth, id: &str) -> std::result::Result<Item, Error> {
+        signed(j)?.item(auth, id).await
+    }
+
+    pub async fn playback(
+        j: &mut Jelly,
+        auth: &Auth,
+        id: &str,
+    ) -> std::result::Result<Stream, Error> {
+        signed(j)?
+            .playback(auth, id, &Profile::default(), 0, Tracks::default())
+            .await
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub enum Report {
+        Playing,
+        Progress { paused: bool },
+        Stopped,
+    }
+
+    /// Reports go out on their own task: a slow server never holds the player.
+    pub fn report(j: &mut Jelly, auth: Auth, s: Session, at_ms: u32, what: Report) {
+        let Ok(c) = signed(j) else { return };
+        let at = u64::from(at_ms);
+        tokio::spawn(async move {
+            let (item, ps) = (s.item.as_str(), s.play_session.as_str());
+            let sent = match what {
+                Report::Playing => c.playing(&auth, item, ps, at).await,
+                Report::Progress { paused } => c.progress(&auth, item, ps, at, paused).await,
+                Report::Stopped => c.stopped(&auth, item, ps, at).await,
+            };
+            if let Err(e) = sent {
+                eprintln!("[jellyfin] {what:?} report not sent: {e}");
+            }
+        });
+    }
+}
+
+#[cfg(not(feature = "net"))]
+mod net {
+    use livi_jellyfin::{Auth, Device, Error, Item, Items, Stream};
+
+    use super::{Jelly, Session};
+
+    fn off<T>() -> std::result::Result<T, Error> {
+        Err(Error::Network("this build has no network support".into()))
+    }
+
+    pub async fn sign_in(
+        _: &mut Jelly,
+        _: &str,
+        _: Device,
+        _: &str,
+        _: &str,
+    ) -> std::result::Result<Auth, Error> {
+        off()
+    }
+
+    pub async fn sign_out(_: &mut Jelly, _: &Auth) -> std::result::Result<(), Error> {
+        off()
+    }
+
+    pub async fn views(_: &mut Jelly, _: &Auth) -> std::result::Result<Items, Error> {
+        off()
+    }
+
+    pub async fn children(_: &mut Jelly, _: &Auth, _: &str) -> std::result::Result<Items, Error> {
+        off()
+    }
+
+    pub async fn resume(_: &mut Jelly, _: &Auth) -> std::result::Result<Items, Error> {
+        off()
+    }
+
+    pub async fn item(_: &mut Jelly, _: &Auth, _: &str) -> std::result::Result<Item, Error> {
+        off()
+    }
+
+    pub async fn playback(_: &mut Jelly, _: &Auth, _: &str) -> std::result::Result<Stream, Error> {
+        off()
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub enum Report {
+        Playing,
+        Progress {
+            #[allow(dead_code)]
+            paused: bool,
+        },
+        Stopped,
+    }
+
+    pub fn report(_: &mut Jelly, _: Auth, _: Session, _: u32, _: Report) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    fn item(id: &str, name: &str, folder: bool) -> livi_jellyfin::Item {
+        livi_jellyfin::Item {
+            id: id.into(),
+            name: name.into(),
+            is_folder: folder,
+            media_type: (!folder).then(|| "Video".into()),
+            ..Default::default()
+        }
+    }
+
+    /// Against a real server: `JF_SERVER`, `JF_USER` and `JF_PASSWORD` set,
+    /// `cargo test -p livi-core --lib jellyfin::tests::live -- --ignored --nocapture`.
+    /// Always signs out at the end, which revokes the token it got.
+    #[cfg(feature = "net")]
+    #[tokio::test]
+    #[ignore = "needs a Jellyfin server and an account"]
+    async fn live() {
+        let dir = std::env::temp_dir().join(format!("livi-jf-live-{}", std::process::id()));
+        let mut j = live_sign_in(&dir).await;
+        let walked = live_walk(&mut j).await;
+        j.sign_out().await;
+        assert!(!j.view.signed_in);
+        let _ = std::fs::remove_dir_all(dir);
+        if let Err(e) = walked {
+            panic!("{e}");
+        }
+    }
+
+    #[cfg(feature = "net")]
+    async fn live_sign_in(dir: &Path) -> Jelly {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let (server, user, password) = (var("JF_SERVER"), var("JF_USER"), var("JF_PASSWORD"));
+        let mut j = Jelly::load(dir);
+        j.named("LIVI test");
+        j.sign_in(&server, &user, &password).await;
+        assert!(j.view.signed_in, "sign-in failed: {:?}", j.view.error);
+        println!("signed in as {}", j.view.user);
+        j
+    }
+
+    #[cfg(feature = "net")]
+    async fn live_walk(j: &mut Jelly) -> Result<()> {
+        let top = j.folder(JELLYFIN_ROOT).await?;
+        for e in &top.entries {
+            println!("top: {} -> {}", e.name, e.path);
+        }
+        let mut at = top
+            .entries
+            .get(1)
+            .or(top.entries.first())
+            .ok_or("no library")?
+            .path
+            .clone();
+        let mut video = None;
+        for _ in 0..6 {
+            let f = j.folder(&at).await?;
+            println!(
+                "{} ({} entries, parent {:?})",
+                f.name,
+                f.entries.len(),
+                f.parent
+            );
+            if let Some(v) = f.entries.iter().find(|e| e.video) {
+                video = Some(v.path.clone());
+                break;
+            }
+            match f.entries.iter().find(|e| e.folder) {
+                Some(next) => at = next.path.clone(),
+                None => break,
+            }
+        }
+        let video = video.ok_or("no video within six folders")?;
+        let (queue, here) = j.queue(&video).await?;
+        let v = queue[here].clone();
+        println!(
+            "queue of {}, playing {}: {} (id {})",
+            queue.len(),
+            here,
+            v.name,
+            v.id
+        );
+        let url = j.stream(&v).await?;
+        println!("stream: {}", redact(&url));
+        j.started(0);
+        j.stopped(1_000);
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        // With subtitles off the server still writes `SubtitleMethod=Encode`
+        // (its default), but no `SubtitleStreamIndex`, so nothing is burned in.
+        let burned = url
+            .split(['?', '&'])
+            .filter_map(|p| p.split_once('='))
+            .any(|(k, v)| k.eq_ignore_ascii_case("SubtitleStreamIndex") && v != "-1");
+        if burned {
+            return Err("subtitles were asked off but the server burns one in".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn paths_name_the_top_folders_and_videos() {
+        assert_eq!(spot("jellyfin:"), Some(Spot::Top));
+        assert_eq!(spot("jellyfin:/"), Some(Spot::Top));
+        assert_eq!(
+            spot("jellyfin:/lib1/show-2"),
+            Some(Spot::Folder(ids(&["lib1", "show-2"])))
+        );
+        assert_eq!(
+            spot("jellyfin:/lib1/@ep9"),
+            Some(Spot::Item {
+                trail: ids(&["lib1"]),
+                id: "ep9".into()
+            })
+        );
+        let trail = ids(&["a", "b"]);
+        assert_eq!(
+            spot(&folder_path(&trail)),
+            Some(Spot::Folder(trail.clone()))
+        );
+        assert_eq!(
+            spot(&item_path(&trail, "c")),
+            Some(Spot::Item {
+                trail,
+                id: "c".into()
+            })
+        );
+    }
+
+    #[test]
+    fn odd_paths_are_refused() {
+        for bad in [
+            "/media/usb/a.mp4",
+            "jellyfin:lib",
+            "jellyfin:/@ep",
+            "jellyfin:/a//b",
+            "jellyfin:/a/@b/c",
+            "jellyfin:/../etc",
+            "jellyfin:/a/b?x=1",
+            "jellyfin:/a/@",
+        ] {
+            assert_eq!(spot(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_folder_lists_its_folders_and_videos_with_the_trail() {
+        let trail = ids(&["lib", "show"]);
+        let mut book = item("b1", "A book", false);
+        book.media_type = Some("Book".into());
+        let list = entries(
+            &trail,
+            &[
+                item("s1", "Season 1", true),
+                item("e1", "Pilot", false),
+                book,
+            ],
+        );
+        assert_eq!(list.len(), 2, "the book is left out");
+        assert_eq!(list[0].path, "jellyfin:/lib/show/s1");
+        assert!(list[0].folder && !list[0].video);
+        assert_eq!(list[1].path, "jellyfin:/lib/show/@e1");
+        assert!(list[1].video && !list[1].folder);
+        assert_eq!(parent_of(&trail), "jellyfin:/lib");
+        assert_eq!(parent_of(&ids(&["lib"])), "jellyfin:");
+    }
+
+    #[test]
+    fn the_top_starts_with_continue_watching_and_skips_music() {
+        let mut music = item("m", "Music", true);
+        music.collection_type = Some("music".into());
+        let mut films = item("f", "Films", true);
+        films.collection_type = Some("movies".into());
+        let t = top(&[music, films]);
+        let names: Vec<_> = t.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, [RESUME_NAME, "Films"]);
+        assert_eq!(t.entries[0].path, "jellyfin:/resume");
+        assert_eq!(t.parent, None);
+    }
+
+    #[test]
+    fn continue_watching_names_the_series() {
+        let mut ep = item("e", "Pilot", false);
+        ep.kind = "Episode".into();
+        ep.series_name = Some("Show".into());
+        ep.parent_index_number = Some(1);
+        ep.index_number = Some(1);
+        let list = entries(&ids(&[RESUME]), &[ep]);
+        assert_eq!(list[0].name, "Show \u{b7} S1E1 \u{b7} Pilot");
+        assert_eq!(list[0].path, "jellyfin:/resume/@e");
+    }
+
+    #[test]
+    fn the_account_is_private_and_keeps_its_device_id_after_sign_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("livi-jf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut j = Jelly::load(&dir);
+        let id = j.stored.device_id.clone();
+        assert_eq!(id.len(), 32);
+        assert!(!j.view.signed_in);
+        j.stored = Stored {
+            device_id: id.clone(),
+            server: "https://jf.example".into(),
+            user_id: "u".into(),
+            user_name: "Mattia".into(),
+            token: "t0ken".into(),
+        };
+        j.stored.save(&j.file);
+        let mode = std::fs::metadata(dir.join(FILE))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let again = Jelly::load(&dir);
+        assert!(again.view.signed_in);
+        assert_eq!(again.view.user, "Mattia");
+        assert!(
+            !serde_json::to_string(&again.view)
+                .unwrap()
+                .contains("t0ken")
+        );
+        let mut j = again;
+        j.forget(None);
+        let after = Jelly::load(&dir);
+        assert!(!after.view.signed_in);
+        assert_eq!(after.stored.device_id, id);
+        assert!(after.stored.token.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_refused_token_signs_out_with_a_reason() {
+        let dir = std::env::temp_dir().join(format!("livi-jf-401-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut j = Jelly::load(&dir);
+        j.stored.server = "https://jf.example".into();
+        j.stored.user_id = "u".into();
+        j.stored.token = "t".into();
+        let r: Result<()> = j.check(Err(livi_jellyfin::Error::Unauthorized));
+        assert!(r.is_err());
+        assert!(!j.view.signed_in);
+        assert!(j.view.error.is_some());
+        let r: Result<()> = j.check(Err(livi_jellyfin::Error::Network(
+            "x?api_key=secret down".into(),
+        )));
+        assert!(r.unwrap_err().contains("api_key=***"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

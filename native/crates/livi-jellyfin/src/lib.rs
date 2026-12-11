@@ -132,6 +132,16 @@ impl Server {
         )
     }
 
+    /// One item, for the name of a folder opened by id.
+    pub fn item(&self, item_id: &str, user_id: &str) -> Url {
+        self.endpoint(&format!("Items/{}", seg(item_id)), &[("userId", user_id)])
+    }
+
+    /// Ends the session and makes the server forget its token.
+    pub fn logout(&self) -> Url {
+        self.endpoint("Sessions/Logout", &[])
+    }
+
     /// Videos started but not finished ("Continue Watching").
     pub fn resume(&self, user_id: &str, limit: u32) -> Url {
         let limit = limit.to_string();
@@ -289,9 +299,15 @@ impl Profile {
     /// The `PlaybackInfo` request body. No direct-play profiles: the Pi
     /// always gets HLS with H.264 and AAC, which the server makes by copying
     /// streams that already fit the limits below and transcoding the rest.
+    ///
+    /// `media_source_id` must be named: the server applies the chosen
+    /// audio and subtitle tracks only to the media source the request names
+    /// (`MediaInfoHelper.SetDeviceSpecificData`), and without one it burns in
+    /// the file's default subtitle. For a plain item it equals the item id.
     pub fn playback_request(
         &self,
         user_id: &str,
+        media_source_id: &str,
         start_ms: u64,
         tracks: Tracks,
     ) -> serde_json::Value {
@@ -306,6 +322,7 @@ impl Profile {
         };
         serde_json::json!({
             "UserId": user_id,
+            "MediaSourceId": media_source_id,
             "StartTimeTicks": ms_to_ticks(start_ms),
             "MaxStreamingBitrate": self.max_video_bitrate + self.audio_bitrate,
             "MaxAudioChannels": self.audio_channels,
@@ -505,6 +522,7 @@ pub struct PublicInfo {
     pub id: Option<String>,
 }
 
+#[cfg_attr(not(feature = "net"), allow(dead_code))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct SignedIn {
@@ -512,6 +530,7 @@ pub(crate) struct SignedIn {
     pub access_token: String,
 }
 
+#[cfg_attr(not(feature = "net"), allow(dead_code))]
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct SignedInUser {
@@ -589,6 +608,7 @@ impl Item {
     }
 }
 
+#[cfg_attr(not(feature = "net"), allow(dead_code))]
 pub(crate) fn parse<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, Error> {
     serde_json::from_slice(body).map_err(|e| Error::Parse(e.to_string()))
 }
@@ -608,6 +628,18 @@ mod tests {
 
     fn query(url: &Url) -> HashMap<String, String> {
         url.query_pairs().into_owned().collect()
+    }
+
+    #[test]
+    fn an_item_and_the_logout_have_their_own_routes() {
+        let s = Server::parse("https://jf.example.com/jf").unwrap();
+        let item = s.item("a/b", "u1");
+        assert_eq!(item.path(), "/jf/Items/a%2Fb");
+        assert_eq!(query(&item)["userId"], "u1");
+        assert_eq!(
+            s.logout().as_str(),
+            "https://jf.example.com/jf/Sessions/Logout"
+        );
     }
 
     #[test]
@@ -670,8 +702,12 @@ mod tests {
 
     #[test]
     fn the_playback_request_asks_for_h264_and_aac_over_hls_within_the_profile() {
-        let b = Profile::default().playback_request("u1", 90_000, Tracks::default());
+        let b = Profile::default().playback_request("u1", "m1", 90_000, Tracks::default());
         assert_eq!(b["UserId"], "u1");
+        assert_eq!(
+            b["MediaSourceId"], "m1",
+            "or the server ignores the track choice"
+        );
         assert_eq!(b["SubtitleStreamIndex"], -1);
         assert!(b["AudioStreamIndex"].is_null());
         assert_eq!(b["StartTimeTicks"], 900_000_000u64);
@@ -736,7 +772,7 @@ mod tests {
             audio: Some(2),
             subtitle: Some(5),
         };
-        let b = Profile::default().playback_request("u1", 0, tracks);
+        let b = Profile::default().playback_request("u1", "m1", 0, tracks);
         assert_eq!(b["AudioStreamIndex"], 2);
         assert_eq!(b["SubtitleStreamIndex"], 5);
     }

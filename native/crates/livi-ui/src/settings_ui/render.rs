@@ -161,6 +161,7 @@ pub(super) fn custom_name(page: CustomPage) -> &'static str {
         CustomPage::GpsHwInfo => "GPS hardware",
         CustomPage::GpsInfo => "GPS info",
         CustomPage::IconUploader => "UI icon",
+        CustomPage::JellyfinAccount => "Jellyfin account",
         CustomPage::MfiCertificate => "MFi certificate",
         CustomPage::PowerOff => "Power off",
         CustomPage::Restart => "Restart",
@@ -273,11 +274,13 @@ pub(super) fn render_screen(c: &mut Controller, s: &SettingsState, state: &Value
             title,
             value,
             max_len,
+            secret,
             ..
         } => {
             s.set_title(title.into());
             s.set_text_value(value.into());
             s.set_text_max(max_len.unwrap_or(0) as i32);
+            s.set_text_secret(secret);
             s.set_kind(ScreenKind::Text);
         }
         Screen::Color {

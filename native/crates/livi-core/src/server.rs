@@ -348,6 +348,10 @@ impl Core {
             Action::FilesSeek { ms } => self.ask_files(FilesAsk::Seek(ms)),
             Action::FilesShuffle => self.ask_files(FilesAsk::Shuffle),
             Action::FilesRepeat => self.ask_files(FilesAsk::Repeat),
+            Action::JellyfinSignIn { password } => {
+                self.ask_files(FilesAsk::JellyfinSignIn(password))
+            }
+            Action::JellyfinSignOut => self.ask_files(FilesAsk::JellyfinSignOut),
             Action::DabFavorite {
                 service_id,
                 favorite,
@@ -723,6 +727,7 @@ mod tests {
             line: Default::default(),
             cd: Default::default(),
             files: Default::default(),
+            jellyfin: Default::default(),
             library: Default::default(),
             interaction: None,
             cameras: Vec::new(),

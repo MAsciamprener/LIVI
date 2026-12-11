@@ -36,6 +36,8 @@ pub struct State {
     #[serde(default)]
     pub files: Files,
     #[serde(default)]
+    pub jellyfin: Jellyfin,
+    #[serde(default)]
     pub line: Line,
     #[serde(default)]
     pub library: Library,
@@ -82,6 +84,7 @@ impl State {
             "fm" => self.fm = read(value)?,
             "cd" => self.cd = read(value)?,
             "files" => self.files = read(value)?,
+            "jellyfin" => self.jellyfin = read(value)?,
             "line" => self.line = read(value)?,
             "library" => self.library = read(value)?,
             "interaction" => self.interaction = read(value)?,
@@ -205,6 +208,25 @@ pub struct Files {
     pub removable: bool,
     pub folder: Option<Folder>,
     pub video: bool,
+}
+
+/// The Jellyfin account as the UI may see it: never the token.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Jellyfin {
+    pub signed_in: bool,
+    pub server: String,
+    pub user: String,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+/// Paths under this prefix name Jellyfin folders and items, so they travel
+/// through the file player's `FilesOpen` and `FilesPlay` like disk paths.
+pub const JELLYFIN_ROOT: &str = "jellyfin:";
+
+pub fn is_jellyfin(path: &str) -> bool {
+    path.starts_with(JELLYFIN_ROOT)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

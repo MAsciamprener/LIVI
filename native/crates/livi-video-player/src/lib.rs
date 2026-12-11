@@ -44,7 +44,7 @@ pub fn stamped(line: &str) -> String {
         .and_then(|now| now.format("%H:%M:%S.%f"))
         .map(|t| t.chars().take(12).collect::<String>())
         .unwrap_or_default();
-    format!("[{at}] {line}")
+    format!("[{at}] {}", livi_output_proto::redact::redact(line))
 }
 
 static INIT: Once = Once::new();

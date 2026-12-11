@@ -4293,6 +4293,7 @@ dependencies = [
  "livi-dab",
  "livi-fm",
  "livi-i18n",
+ "livi-jellyfin",
  "livi-link-host",
  "livi-media",
  "livi-net",

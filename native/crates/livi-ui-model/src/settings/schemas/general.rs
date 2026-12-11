@@ -485,9 +485,49 @@ fn media_sources() -> Node {
             Node::checkbox(Label::new("media.usbSource", "USB"), "sourceUsb").icon("sourceUsb"),
             Node::checkbox(Label::new("media.localMedia", "Local"), "sourceLocal")
                 .icon("sourceLocal"),
+            jellyfin(),
         ],
     )
     .icon("mediaSources")
+}
+
+/// Jellyfin needs a server and an account before its tile shows.
+fn jellyfin() -> Node {
+    Node::route(
+        "jellyfin",
+        Label::plain("Jellyfin"),
+        vec![
+            Node::custom(
+                Label::new("settings.jellyfinAccount", "Account"),
+                "jellyfinAccount",
+                CustomPage::JellyfinAccount,
+            ),
+            Node::checkbox(
+                Label::new("settings.jellyfinTile", "Show in Media"),
+                "sourceJellyfin",
+            )
+            .icon("sourceJellyfin"),
+            Node::text(
+                Label::new("settings.jellyfinServer", "Server"),
+                "jellyfinServer",
+            )
+            .url()
+            .icon("jellyfinServer")
+            .display_value()
+            .page(Label::new("settings.jellyfinServer", "Server")),
+            Node::text(Label::new("settings.jellyfinUser", "User"), "jellyfinUser")
+                .icon("jellyfinUser")
+                .display_value()
+                .page(Label::new("settings.jellyfinUser", "User")),
+            Node::text(
+                Label::new("settings.jellyfinSignIn", "Sign In"),
+                crate::settings::custom::jellyfin::PASSWORD,
+            )
+            .icon("jellyfinPassword")
+            .page(Label::new("settings.jellyfinPassword", "Password")),
+        ],
+    )
+    .icon("sourceJellyfin")
 }
 
 fn tab_settings() -> Node {

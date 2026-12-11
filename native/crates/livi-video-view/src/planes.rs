@@ -126,7 +126,7 @@ fn to_host(back: Option<Back>, id: u32) -> Say {
         Some(back) => {
             send(back, ui_planes::LOG, id, line.as_bytes());
         }
-        None => eprintln!("{line}"),
+        None => eprintln!("{}", livi_output_proto::redact::redact(line)),
     })
 }
 

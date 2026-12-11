@@ -347,6 +347,7 @@ impl Services {
                 asks.router.register(crate::media::Kind::Files),
                 asks.router.clone(),
                 resume_media,
+                crate::jellyfin::Jelly::load(user_data),
             ));
         }
         if let Some(line_asks) = asks.line.take() {

@@ -135,6 +135,10 @@ pub struct Config {
     pub source_cd: bool,
     pub source_usb: bool,
     pub source_local: bool,
+    pub source_jellyfin: bool,
+    /// The Jellyfin server's address; the account itself is kept by the core, outside the config.
+    pub jellyfin_server: String,
+    pub jellyfin_user: String,
     pub cd_online: bool,
     pub visual_audio_delay_ms: u32,
 
@@ -805,6 +809,9 @@ pub fn defaults() -> Config {
         source_cd: true,
         source_usb: true,
         source_local: true,
+        source_jellyfin: true,
+        jellyfin_server: String::new(),
+        jellyfin_user: String::new(),
         cd_online: true,
         visual_audio_delay_ms: 0,
         dab_gain_auto: true,

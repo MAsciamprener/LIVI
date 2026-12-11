@@ -49,7 +49,10 @@ impl<O: Outside> Host<O> {
         self.planes.borrow_mut().remove(&id);
         self.url_players.remove(&id);
         let Some(player) = self.outside.play_url(id, &url, &device) else {
-            eprintln!("livi: play 0x{id:x} from {url} FAILED");
+            eprintln!(
+                "livi: play 0x{id:x} from {} FAILED",
+                livi_output_proto::redact::redact(&url)
+            );
             return;
         };
         player.start();

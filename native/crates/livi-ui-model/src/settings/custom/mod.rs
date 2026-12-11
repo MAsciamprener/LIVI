@@ -10,6 +10,7 @@ pub mod eq;
 pub mod files;
 mod gps;
 pub mod icon;
+pub mod jellyfin;
 mod mfi;
 mod radio;
 mod system;
@@ -52,6 +53,7 @@ pub fn rows(page: CustomPage, state: &Value, t: &Strings, facts: &Facts) -> Opti
         CustomPage::GpsInfo => gps::data(state, t),
         CustomPage::GpsHwInfo => gps::hardware(state, t),
         CustomPage::IconUploader => icon::rows(state, t),
+        CustomPage::JellyfinAccount => jellyfin::account(state, t),
         CustomPage::MfiCertificate => mfi::rows(state, t),
         CustomPage::Touch(screen) => touch::rows(screen, state, t),
         CustomPage::EqCurve => eq::curve(state, eq::Dots::Off),

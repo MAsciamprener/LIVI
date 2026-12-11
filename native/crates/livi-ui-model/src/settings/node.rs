@@ -129,6 +129,7 @@ pub enum CustomPage {
     GpsHwInfo,
     GpsInfo,
     IconUploader,
+    JellyfinAccount,
     MfiCertificate,
     PowerOff,
     Restart,

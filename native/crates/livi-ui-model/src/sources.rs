@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms: see NOTICE
 
-use livi_core_proto::state::{State, VolumeKind};
+use livi_core_proto::state::{JELLYFIN_ROOT, State, VolumeKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -13,6 +13,7 @@ pub enum Kind {
     Cd,
     Usb,
     Local,
+    Jellyfin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +44,7 @@ impl Source {
             Kind::Line => "/media/line".into(),
             Kind::Cd => "/media/cd".into(),
             Kind::Local => "/media/local".into(),
+            Kind::Jellyfin => "/media/jellyfin".into(),
             Kind::Usb => format!("/media/usb/{}", self.name),
         }
     }
@@ -100,6 +102,12 @@ pub fn sources(s: &State) -> Vec<Source> {
                 _ => String::new(),
             },
             ..Source::of(Kind::Local)
+        });
+    }
+    if c.source_jellyfin && s.jellyfin.signed_in {
+        out.push(Source {
+            root: JELLYFIN_ROOT.into(),
+            ..Source::of(Kind::Jellyfin)
         });
     }
     out
@@ -185,6 +193,20 @@ mod tests {
         s.config.source_usb = false;
         s.config.source_local = false;
         assert_eq!(kinds(&sources(&s)), [Kind::Phone, Kind::Line, Kind::Cd]);
+    }
+
+    #[test]
+    fn jellyfin_shows_once_signed_in_and_switched_on() {
+        let mut s = state();
+        assert!(!kinds(&sources(&s)).contains(&Kind::Jellyfin));
+        s.jellyfin.signed_in = true;
+        let list = sources(&s);
+        let jf = list.last().unwrap();
+        assert_eq!(jf.kind, Kind::Jellyfin);
+        assert_eq!(jf.root, "jellyfin:");
+        assert_eq!(find(&list, "/media/jellyfin"), Some(list.len() - 1));
+        s.config.source_jellyfin = false;
+        assert!(!kinds(&sources(&s)).contains(&Kind::Jellyfin));
     }
 
     #[test]

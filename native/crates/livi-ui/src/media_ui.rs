@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use livi_core_client::Client;
 use livi_core_proto::message::{Action, MediaControl};
-use livi_core_proto::state::{Cd, Files, Line, Player, Repeat};
+use livi_core_proto::state::{Cd, Files, JELLYFIN_ROOT, Line, Player, Repeat, is_jellyfin};
 use livi_ui_model::media::{Guess, Playback, Pressed, Station};
 use livi_ui_model::sources::{self, Entry, Kind, Source};
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, Timer, TimerMode, VecModel};
@@ -378,6 +378,7 @@ fn icon(s: &Source) -> Image {
         Kind::Cd => "AlbumOutlined",
         Kind::Usb => "Usb",
         Kind::Local => "LibraryMusicOutlined",
+        Kind::Jellyfin => "TvOutlined",
     })
     .unwrap_or_default()
 }
@@ -392,6 +393,7 @@ fn label(t: &MediaText<'_>, s: &Source) -> slint::SharedString {
         Kind::Usb if s.name.is_empty() => t.get_usb_source(),
         Kind::Usb => s.name.as_str().into(),
         Kind::Local => t.get_local_media(),
+        Kind::Jellyfin => "Jellyfin".into(),
     }
 }
 
@@ -402,13 +404,20 @@ fn view_of(kind: Kind) -> MediaSource {
         Kind::Fm => MediaSource::Fm,
         Kind::Line => MediaSource::Line,
         Kind::Cd => MediaSource::Cd,
-        Kind::Usb | Kind::Local => MediaSource::Files,
+        Kind::Usb | Kind::Local | Kind::Jellyfin => MediaSource::Files,
     }
 }
 
 fn playing_kind(ui: &AppWindow) -> Option<Kind> {
-    let (on_air, removable) = LIVE.with_borrow(|l| (l.on_air, l.files.removable));
+    let (on_air, removable, jellyfin) = LIVE.with_borrow(|l| {
+        (
+            l.on_air,
+            l.files.removable,
+            l.files.file.as_deref().is_some_and(is_jellyfin),
+        )
+    });
     match on_air {
+        Some(MediaSource::Files) if jellyfin => Some(Kind::Jellyfin),
         Some(MediaSource::Files) if removable => Some(Kind::Usb),
         Some(MediaSource::Files) => Some(Kind::Local),
         Some(MediaSource::Line) => Some(Kind::Line),
@@ -476,7 +485,11 @@ fn render_sources(ui: &AppWindow) {
                     .replace("{{count}}", &s.tracks.max(cd.tracks).to_string())
                     .into(),
             ),
-            Kind::Usb | Kind::Local if f.file.is_some() => (
+            Kind::Jellyfin if f.file.as_deref().is_some_and(is_jellyfin) => (
+                f.title.as_str().into(),
+                described(&f.artist, "", f.track, f.tracks).into(),
+            ),
+            Kind::Usb | Kind::Local if f.file.as_deref().is_some_and(|p| !is_jellyfin(p)) => (
                 f.title.as_str().into(),
                 described(&f.artist, &f.album, f.track, f.tracks).into(),
             ),
@@ -580,8 +593,14 @@ fn settle(ui: &AppWindow, before: &str) {
         (std::mem::replace(&mut l.on_air, now) != now).then_some(now)
     });
     if let Some(now) = switched {
+        let kind = playing_kind(ui);
         let found = now.and_then(|view| {
-            LIVE.with_borrow(|l| l.sources.iter().position(|s| view_of(s.kind) == view))
+            LIVE.with_borrow(|l| {
+                l.sources
+                    .iter()
+                    .position(|s| Some(s.kind) == kind)
+                    .or_else(|| l.sources.iter().position(|s| view_of(s.kind) == view))
+            })
         });
         match found {
             Some(i) => open(ui, i),
@@ -920,7 +939,7 @@ pub fn wire(ui: &AppWindow, client: &Client) {
                         c.act(Action::CdResume);
                     }
                 }
-                Kind::Usb | Kind::Local => {
+                Kind::Usb | Kind::Local | Kind::Jellyfin => {
                     crate::report_page(&ui);
                     enter_files(&ui, &c);
                 }
@@ -1057,7 +1076,15 @@ fn browse(ui: &AppWindow, client: &Client) {
 fn enter_files(ui: &AppWindow, client: &Client) {
     let (root, files) =
         LIVE.with_borrow(|l| (l.current.as_ref().map(|s| s.root.clone()), l.files.clone()));
-    let playing_here = root.is_some_and(|r| r.is_empty() || under(files.file.as_deref(), &r));
+    let file = files.file.as_deref();
+    let jellyfin = file.is_some_and(is_jellyfin);
+    let playing_here = root.is_some_and(|r| {
+        if r == JELLYFIN_ROOT {
+            jellyfin
+        } else {
+            !jellyfin && (r.is_empty() || under(file, &r))
+        }
+    });
     if files.active && playing_here {
         ui.global::<DabState>().set_files_browsing(false);
     } else {

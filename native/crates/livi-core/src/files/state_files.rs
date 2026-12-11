@@ -396,6 +396,7 @@ mod tests {
             line: Default::default(),
             cd: Default::default(),
             files: Default::default(),
+            jellyfin: Default::default(),
             library: Default::default(),
             interaction: None,
             cameras: Vec::new(),

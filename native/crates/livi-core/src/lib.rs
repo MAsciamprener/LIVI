@@ -27,6 +27,7 @@ mod helper;
 #[cfg(feature = "net")]
 mod http;
 mod hub;
+mod jellyfin;
 mod library;
 mod line;
 mod local;
@@ -155,6 +156,7 @@ pub async fn run(
         line: Default::default(),
         cd: Default::default(),
         files: Default::default(),
+        jellyfin: Default::default(),
         library: Default::default(),
         interaction: None,
         cameras: Vec::new(),

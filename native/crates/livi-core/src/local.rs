@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine;
-use livi_core_proto::message::MediaControl;
+use livi_core_proto::message::{MediaControl, Secret};
 use livi_core_proto::state::{
-    self, Entry, Files, Folder, MediaCaps, NowPlaying, State, VolumeKind,
+    self, Entry, Files, Folder, JELLYFIN_ROOT, MediaCaps, NowPlaying, State, VolumeKind,
+    is_jellyfin,
 };
 use livi_media::output::{AudioCodec, Output, OutputEvent};
 use livi_media::planes::VideoPlane;
@@ -17,6 +18,7 @@ use livi_output_proto::{PLANE_VIDEO, UrlStatus};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::hub::Hub;
+use crate::jellyfin::{Jelly, Video};
 use crate::media::{self, Command, Commands, Kind, Router};
 use crate::queue::Queue;
 use crate::radio::audio::{Audio, Format};
@@ -45,6 +47,8 @@ pub enum FilesAsk {
     Shuffle,
     Repeat,
     Duck { level: f64, ramp_ms: u32 },
+    JellyfinSignIn(Secret),
+    JellyfinSignOut,
 }
 
 pub type FilesAsks = mpsc::UnboundedReceiver<FilesAsk>;
@@ -88,6 +92,40 @@ fn file_url(path: &Path) -> String {
         }
     }
     url
+}
+
+/// One entry of the play queue: a file on a volume or a Jellyfin video.
+#[derive(Debug, Clone, PartialEq)]
+enum Track {
+    Disk(PathBuf),
+    Jellyfin(Video),
+}
+
+impl Track {
+    /// What `Files.file` and `NowPlaying.item` carry: a disk path or a `jellyfin:` path.
+    fn key(&self) -> String {
+        match self {
+            Track::Disk(p) => p.to_string_lossy().into_owned(),
+            Track::Jellyfin(v) => v.path.clone(),
+        }
+    }
+
+    fn stem(&self) -> String {
+        match self {
+            Track::Disk(p) => p
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            Track::Jellyfin(v) => v.name.clone(),
+        }
+    }
+
+    fn disk(&self) -> Option<&Path> {
+        match self {
+            Track::Disk(p) => Some(p),
+            Track::Jellyfin(_) => None,
+        }
+    }
 }
 
 fn by_name(a: &Entry, b: &Entry) -> std::cmp::Ordering {
@@ -192,7 +230,8 @@ struct Player {
     plane: Arc<VideoPlane>,
     video: Option<u64>,
     closing: Option<u8>,
-    files: Vec<PathBuf>,
+    files: Vec<Track>,
+    jelly: Jelly,
     queue: Queue,
     removable: bool,
     pos_ms: u32,
@@ -208,17 +247,19 @@ struct Player {
 }
 
 impl Player {
-    fn file(&self) -> Option<&PathBuf> {
+    fn file(&self) -> Option<&Track> {
         self.files.get(self.queue.current()?)
     }
 
+    fn on_jellyfin(&self) -> bool {
+        matches!(self.file(), Some(Track::Jellyfin(_)))
+    }
+
     fn title(&self) -> String {
-        self.heard.title.clone().unwrap_or_else(|| {
-            self.file()
-                .and_then(|f| f.file_stem())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        })
+        self.heard
+            .title
+            .clone()
+            .unwrap_or_else(|| self.file().map(Track::stem).unwrap_or_default())
     }
 
     fn now(&self) -> Option<NowPlaying> {
@@ -230,7 +271,7 @@ impl Player {
             duration_ms: Some(f64::from(self.duration_ms)),
             elapsed_ms: Some(f64::from(self.pos_ms)),
             playing: Some(self.playing),
-            item: self.file().map(|f| f.to_string_lossy().into_owned()),
+            item: self.file().map(Track::key),
             player: Some(state::Player::Files),
             shuffle: Some(self.queue.shuffle),
             repeat: Some(self.queue.repeat),
@@ -243,7 +284,7 @@ impl Player {
         let files = Files {
             active: self.active,
             playing: self.playing,
-            file: self.file().map(|f| f.to_string_lossy().into_owned()),
+            file: self.file().map(Track::key),
             track: self.queue.current().map_or(0, |t| t as u32 + 1),
             tracks: self.files.len() as u32,
             title: self.title(),
@@ -257,17 +298,93 @@ impl Player {
             folder: self.folder.clone(),
             video: self.video.is_some(),
         };
-        self.hub.update(|s| s.files = files);
+        let jellyfin = self.jelly.view.clone();
+        self.hub.update(|s| {
+            s.files = files;
+            s.jellyfin = jellyfin;
+        });
         self.router.report(Kind::Files, self.now());
     }
 
-    fn open(&mut self, path: &str, s: &State) {
+    async fn open(&mut self, path: &str, s: &State) {
+        if is_jellyfin(path) {
+            return self.open_jellyfin(path).await;
+        }
         self.folder = folder(path, s);
+        self.show();
+    }
+
+    async fn open_jellyfin(&mut self, path: &str) {
+        self.jelly.busy();
+        self.show();
+        self.folder = Some(match self.jelly.folder(path).await {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("[files] jellyfin: {path}: {e}");
+                Folder {
+                    path: path.to_owned(),
+                    name: "Jellyfin".into(),
+                    parent: (path != JELLYFIN_ROOT).then(|| JELLYFIN_ROOT.into()),
+                    entries: Vec::new(),
+                }
+            }
+        });
+        self.jelly.view.busy = false;
+        self.show();
+    }
+
+    async fn play_jellyfin(&mut self, path: &str, s: &State) {
+        self.jelly.busy();
+        self.show();
+        let queued = self.jelly.queue(path).await;
+        self.jelly.view.busy = false;
+        let (videos, at) = match queued {
+            Ok(q) => q,
+            Err(e) => {
+                eprintln!("[files] jellyfin: {path}: {e}");
+                return self.show();
+            }
+        };
+        let from = videos[at].resume_ms;
+        self.jelly.stopped(self.pos_ms);
+        self.queue.load(videos.len(), at);
+        self.files = videos.into_iter().map(Track::Jellyfin).collect();
+        self.removable = false;
+        self.failed = 0;
+        self.go_from(from, s).await;
+    }
+
+    async fn sign_in(&mut self, password: Secret, s: &State) {
+        self.jelly.busy();
+        self.show();
+        let c = &s.config;
+        self.jelly
+            .sign_in(&c.jellyfin_server, &c.jellyfin_user, &password.0)
+            .await;
+        self.show();
+    }
+
+    async fn sign_out(&mut self) {
+        if self.on_jellyfin() {
+            self.stop();
+            self.files.clear();
+            self.queue.clear();
+            self.heard = Heard::default();
+        }
+        if self.folder.as_ref().is_some_and(|f| is_jellyfin(&f.path)) {
+            self.folder = None;
+        }
+        self.jelly.busy();
+        self.show();
+        self.jelly.sign_out().await;
         self.show();
     }
 
     async fn play(&mut self, path: &str, s: &State) {
         self.resume = None;
+        if is_jellyfin(path) {
+            return self.play_jellyfin(path, s).await;
+        }
         let Ok(file) = std::fs::canonicalize(path) else {
             return;
         };
@@ -284,7 +401,7 @@ impl Player {
             return false;
         };
         self.queue.load(files.len(), at);
-        self.files = files;
+        self.files = files.into_iter().map(Track::Disk).collect();
         self.removable = kind == VolumeKind::Removable;
         self.failed = 0;
         true
@@ -299,6 +416,10 @@ impl Player {
         else {
             return;
         };
+        if is_jellyfin(&file.to_string_lossy()) {
+            self.resume = None;
+            return;
+        }
         if !self.router.waits_for(Kind::Files) {
             self.resume = None;
             return;
@@ -333,19 +454,28 @@ impl Player {
     }
 
     async fn go(&mut self, s: &State) {
-        self.pos_ms = 0;
+        self.go_from(0, s).await;
+    }
+
+    async fn go_from(&mut self, from_ms: u32, s: &State) {
+        self.jelly.stopped(self.pos_ms);
+        self.pos_ms = from_ms;
         self.duration_ms = 0;
         self.heard = Heard::default();
         self.start(s).await;
     }
 
     async fn start(&mut self, s: &State) {
-        let Some(file) = self.file().cloned() else {
+        let Some(track) = self.file().cloned() else {
             return;
         };
         self.router.started(Kind::Files);
+        let file = match track {
+            Track::Jellyfin(v) => return self.stream(&v, s).await,
+            Track::Disk(file) => file,
+        };
         if crate::library::watchable(&file) {
-            return self.watch(&file, s);
+            return self.watch(&file_url(&file), s);
         }
         self.leave_plane();
         if self.audio.stream.is_none() {
@@ -359,11 +489,41 @@ impl Player {
         self.started();
     }
 
-    fn watch(&mut self, file: &Path, s: &State) {
+    /// Plays a Jellyfin video through the video plane, like a video file.
+    async fn stream(&mut self, v: &Video, s: &State) {
+        self.audio.close(&self.gst);
+        if self.duration_ms == 0 {
+            self.duration_ms = v.duration_ms;
+        }
+        if self.heard.title.is_none() {
+            self.heard.title = Some(v.name.clone());
+            self.heard.artist.clone_from(&v.series);
+        }
+        self.jelly.stopped(self.pos_ms);
+        self.jelly.busy();
+        self.show();
+        let url = self.jelly.stream(v).await;
+        self.jelly.view.busy = false;
+        match url {
+            Ok(url) => {
+                self.watch(&url, s);
+                if self.video.is_some() {
+                    self.jelly.started(self.pos_ms);
+                }
+            }
+            Err(e) => {
+                eprintln!("[files] jellyfin: cannot play {}: {e}", v.path);
+                self.stop();
+            }
+        }
+    }
+
+    /// `url` may hold a token: it goes to the plane and nowhere else.
+    fn watch(&mut self, url: &str, s: &State) {
         self.audio.close(&self.gst);
         let device = s.config.audio_output_device.clone().unwrap_or_default();
         let from = self.pos_ms;
-        self.video = self.plane.play(self.plane.turn(), &file_url(file), &device);
+        self.video = self.plane.play(self.plane.turn(), url, &device);
         if self.video.is_none() {
             return;
         }
@@ -400,10 +560,12 @@ impl Player {
             self.audio.close(&self.gst);
         }
         self.playing = false;
+        self.jelly.progress(self.pos_ms, true);
         self.show();
     }
 
     fn close(&mut self) {
+        self.jelly.progress(self.pos_ms, true);
         if self.owns_plane() {
             self.plane.set_rate(0.0);
             self.closing = Some(0);
@@ -427,6 +589,7 @@ impl Player {
 
     fn stop(&mut self) {
         self.wants = false;
+        self.jelly.stopped(self.pos_ms);
         self.leave_plane();
         self.audio.close(&self.gst);
         self.playing = false;
@@ -473,6 +636,7 @@ impl Player {
     }
 
     async fn ended(&mut self, s: &State) {
+        self.jelly.stopped(self.duration_ms.max(self.pos_ms));
         if self.queue.ended() {
             return self.go(s).await;
         }
@@ -482,6 +646,7 @@ impl Player {
     }
 
     fn lost_plane(&mut self) {
+        self.jelly.stopped(self.pos_ms);
         self.video = None;
         self.playing = false;
         self.active = false;
@@ -494,7 +659,7 @@ impl Player {
         }
         self.opened = false;
         if st.failed {
-            eprintln!("[files] cannot play {:?}", self.file());
+            eprintln!("[files] cannot play {:?}", self.file().map(Track::key));
             self.failed += 1;
             if self.failed >= self.files.len() {
                 return self.stop();
@@ -516,6 +681,9 @@ impl Player {
         let tick = pos / 1000 != self.pos_ms / 1000 || duration != self.duration_ms;
         self.pos_ms = pos;
         self.duration_ms = duration;
+        if self.on_jellyfin() && self.playing {
+            self.jelly.progress(pos, false);
+        }
         if tick {
             self.show();
         }
@@ -523,7 +691,7 @@ impl Player {
 
     fn follow_volumes(&mut self, s: &State) {
         let roots = roots(s);
-        if let Some(file) = self.file()
+        if let Some(file) = self.file().and_then(Track::disk)
             && root_of(file, &roots).is_none()
         {
             self.stop();
@@ -532,10 +700,11 @@ impl Player {
             self.heard = Heard::default();
             self.show();
         }
-        let gone = self
-            .folder
-            .as_ref()
-            .is_some_and(|f| !f.path.is_empty() && root_of(Path::new(&f.path), &roots).is_none());
+        let gone = self.folder.as_ref().is_some_and(|f| {
+            !f.path.is_empty()
+                && !is_jellyfin(&f.path)
+                && root_of(Path::new(&f.path), &roots).is_none()
+        });
         if gone {
             self.folder = None;
             self.show();
@@ -543,6 +712,7 @@ impl Player {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     hub: Arc<Hub>,
     gst: Output,
@@ -551,6 +721,7 @@ pub async fn run(
     mut cmds: Commands,
     router: Arc<Router>,
     resume: Option<NowPlaying>,
+    jelly: Jelly,
 ) {
     let mut state = hub.watch();
     let mut events = gst.subscribe();
@@ -563,6 +734,7 @@ pub async fn run(
         video: None,
         closing: None,
         files: Vec::new(),
+        jelly,
         queue: Queue::default(),
         removable: false,
         pos_ms: 0,
@@ -577,6 +749,12 @@ pub async fn run(
         wants: false,
     };
     let mut volumes = Vec::new();
+    {
+        let first = state.borrow().clone();
+        p.jelly.named(&first.config.car_name);
+        let view = p.jelly.view.clone();
+        p.hub.update(|s| s.jellyfin = view);
+    }
     if p.resume.is_some() {
         let first = state.borrow_and_update().clone();
         volumes.clone_from(&first.library.volumes);
@@ -589,7 +767,7 @@ pub async fn run(
                 let Some(ask) = ask else { return };
                 let s = state.borrow().clone();
                 match ask {
-                    FilesAsk::Open(path) => p.open(&path, &s),
+                    FilesAsk::Open(path) => p.open(&path, &s).await,
                     FilesAsk::Play(path) => p.play(&path, &s).await,
                     FilesAsk::Resume if p.files.is_empty() && p.resume.is_some() => p.wants = true,
                     FilesAsk::Resume => p.resume(&s).await,
@@ -608,6 +786,8 @@ pub async fn run(
                         p.show();
                     }
                     FilesAsk::Duck { level, ramp_ms } => p.audio.duck(&p.gst, level, ramp_ms),
+                    FilesAsk::JellyfinSignIn(password) => p.sign_in(password, &s).await,
+                    FilesAsk::JellyfinSignOut => p.sign_out().await,
                 }
             }
             event = events.recv() => match event {
@@ -650,6 +830,7 @@ pub async fn run(
                     p.pick_up(&s).await;
                 }
                 p.follow_volumes(&s);
+                p.jelly.named(&s.config.car_name);
                 p.audio.follow(&p.gst, &s);
             }
         }

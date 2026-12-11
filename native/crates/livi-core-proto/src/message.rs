@@ -197,6 +197,11 @@ pub enum Action {
     },
     FilesShuffle,
     FilesRepeat,
+    /// Signs in with the server and user from the config; the password is used once.
+    JellyfinSignIn {
+        password: Secret,
+    },
+    JellyfinSignOut,
     FmFavorite {
         khz: u32,
         favorite: bool,
@@ -215,6 +220,18 @@ pub enum Action {
     },
     Quit,
     Restart,
+}
+
+/// A password on its way to the core. It travels as a plain string, but
+/// `{:?}` never shows it, so no log line can carry it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(***)")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,6 +300,20 @@ mod tests {
             serde_json::from_value::<FromCore>(json!({ "type": "reply", "id": 3 })).unwrap(),
             ok
         );
+    }
+
+    #[test]
+    fn a_password_travels_but_never_prints() {
+        let action = Action::JellyfinSignIn {
+            password: Secret("hunter2".into()),
+        };
+        let wire = serde_json::to_value(&action).unwrap();
+        assert_eq!(
+            wire,
+            json!({ "kind": "jellyfinSignIn", "password": "hunter2" })
+        );
+        assert_eq!(serde_json::from_value::<Action>(wire).unwrap(), action);
+        assert!(!format!("{action:?}").contains("hunter2"));
     }
 
     #[test]

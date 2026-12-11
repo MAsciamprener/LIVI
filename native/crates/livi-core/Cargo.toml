@@ -14,7 +14,7 @@ url-video = ["livi-cp/url-video"]
 video-files = []
 sdr = ["dep:livi-dab", "dep:livi-fm", "dep:livi-raon", "dep:livi-rtlsdr"]
 mutter = ["dep:zbus"]
-net = ["dep:reqwest", "dep:skrifa"]
+net = ["dep:reqwest", "dep:skrifa", "livi-jellyfin/net"]
 uart-module = []
 ab5301 = ["uart-module"]
 
@@ -23,6 +23,7 @@ livi-base.workspace = true
 livi-crypto.workspace = true
 livi-core-proto.workspace = true
 livi-i18n.workspace = true
+livi-jellyfin.workspace = true
 iap2-mfi = { workspace = true, features = ["files"] }
 livi-aa-stack.workspace = true
 livi-cp.workspace = true

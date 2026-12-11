@@ -190,6 +190,7 @@ export component TextBody inherits VerticalLayout {
     in property <bool> editing;
     in property <string> value;
     in property <int> max-length;
+    in property <bool> secret;
     out property <string> draft: input.text;
     callback commit(string);
 
@@ -207,6 +208,7 @@ export component TextBody inherits VerticalLayout {
             font-size: 18px;
             vertical-alignment: center;
             single-line: true;
+            input-type: root.secret ? InputType.password : InputType.text;
             accepted => { root.commit(self.text); }
         }
         if !root.editing: TouchArea {
