@@ -4484,6 +4484,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "livi-jellyfin"
+version = "10.8.0"
+dependencies = [
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "livi-link-ap"
 version = "10.8.0"
 dependencies = [
